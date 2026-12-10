@@ -1,0 +1,287 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/base32"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/skip2/go-qrcode"
+)
+
+const (
+	fingerprintHeader = "X-RXControl-Fingerprint"
+	sessionCookie     = "rxcontrol_session"
+	sessionTTL        = 12 * time.Hour
+)
+
+type authState struct {
+	Secret        string
+	EnrollmentKey string
+	Fingerprint   string
+}
+
+func initialAuth() (secret, key string, err error) {
+	var raw [20]byte
+	if _, err = rand.Read(raw[:]); err != nil {
+		return "", "", err
+	}
+	key, err = randomToken(24)
+	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw[:]), key, err
+}
+
+func (s *store) initAuth() error {
+	secret, key, err := initialAuth()
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec("INSERT OR IGNORE INTO administrator(id,secret,enrollment_key) VALUES(1,?,?)", secret, key)
+	return err
+}
+
+func (s *store) resetAuth(ctx context.Context) error {
+	secret, key, err := initialAuth()
+	if err != nil {
+		return err
+	}
+	return oneRow(s.db.ExecContext(ctx, `UPDATE administrator
+		SET secret=?,enrollment_key=?,fingerprint='',last_step=-1 WHERE id=1`, secret, key))
+}
+
+func (s *store) authState(ctx context.Context) (authState, error) {
+	var state authState
+	err := s.db.QueryRowContext(ctx, "SELECT secret,enrollment_key,fingerprint FROM administrator WHERE id=1").
+		Scan(&state.Secret, &state.EnrollmentKey, &state.Fingerprint)
+	return state, err
+}
+
+// Consuming the timestep in SQL makes concurrent verification and auth reset atomic.
+func (s *store) consumeOTP(ctx context.Context, state authState, fingerprint string, step int64) error {
+	if state.EnrollmentKey != "" {
+		return oneRow(s.db.ExecContext(ctx, `UPDATE administrator
+			SET fingerprint=?,enrollment_key='',last_step=? WHERE id=1 AND secret=? AND enrollment_key=?`,
+			fingerprint, step, state.Secret, state.EnrollmentKey))
+	}
+	return oneRow(s.db.ExecContext(ctx, `UPDATE administrator SET last_step=?
+		WHERE id=1 AND secret=? AND fingerprint=? AND last_step<?`,
+		step, state.Secret, fingerprint, step))
+}
+
+func browserFingerprint(r *http.Request) string {
+	value := r.Header.Get(fingerprintHeader)
+	if len(value) != sha256.Size*2 || strings.ToLower(value) != value {
+		return ""
+	}
+	raw, err := hex.DecodeString(value)
+	if err != nil {
+		return ""
+	}
+	hash := sha256.Sum256(raw)
+	return hex.EncodeToString(hash[:])
+}
+
+func totpCode(key []byte, step int64) string {
+	var counter [8]byte
+	binary.BigEndian.PutUint64(counter[:], uint64(step))
+	h := hmac.New(sha1.New, key)
+	h.Write(counter[:])
+	raw := h.Sum(nil)
+	offset := raw[len(raw)-1] & 15
+	n := binary.BigEndian.Uint32(raw[offset:offset+4]) & 0x7fffffff
+	return fmt.Sprintf("%06d", n%1000000)
+}
+
+func totpStep(secret, code string, now time.Time) (int64, bool) {
+	if len(code) != 6 {
+		return 0, false
+	}
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	if err != nil {
+		return 0, false
+	}
+	for _, delta := range []int64{0, -1, 1} {
+		step := now.Unix()/30 + delta
+		if subtle.ConstantTimeCompare([]byte(totpCode(key, step)), []byte(code)) == 1 {
+			return step, true
+		}
+	}
+	return 0, false
+}
+
+type otpLimiter struct {
+	sync.Mutex
+	expires time.Time
+	count   int
+}
+
+func (l *otpLimiter) allow(now time.Time) bool {
+	l.Lock()
+	defer l.Unlock()
+	if !now.Before(l.expires) {
+		l.expires, l.count = now.Add(30*time.Second), 0
+	}
+	if l.count >= 8 {
+		return false
+	}
+	l.count++
+	return true
+}
+
+func (a *app) sessionSignature(claims, fingerprint, secret string) string {
+	h := hmac.New(sha256.New, a.sessionKey)
+	h.Write([]byte(claims + "." + fingerprint + "." + secret))
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+}
+
+func (a *app) isAuthenticated(r *http.Request, state authState) bool {
+	cookie, err := r.Cookie(sessionCookie)
+	fingerprint := browserFingerprint(r)
+	if err != nil || fingerprint == "" || !hmac.Equal([]byte(fingerprint), []byte(state.Fingerprint)) {
+		return false
+	}
+	parts := strings.Split(cookie.Value, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	expiration, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || a.now().Unix() >= expiration {
+		return false
+	}
+	signature := a.sessionSignature(parts[0]+"."+parts[1], fingerprint, state.Secret)
+	return hmac.Equal([]byte(signature), []byte(parts[2]))
+}
+
+func (a *app) setSession(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: value, Path: "/", HttpOnly: true, MaxAge: maxAge,
+		SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || strings.HasPrefix(a.publicURL, "https://"),
+	})
+}
+
+func (a *app) sessionStatus(w http.ResponseWriter, r *http.Request) {
+	state, err := a.store.authState(r.Context())
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{
+		"authenticated": a.isAuthenticated(r, state), "enrollmentRequired": state.EnrollmentKey != "",
+	})
+}
+
+func (a *app) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		state, err := a.store.authState(r.Context())
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		if !a.isAuthenticated(r, state) {
+			writeError(w, 401, "请先登录")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (a *app) prepareEnrollment(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Key string `json:"key"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	state, err := a.store.authState(r.Context())
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if browserFingerprint(r) == "" || state.EnrollmentKey == "" || !hmac.Equal([]byte(strings.TrimSpace(body.Key)), []byte(state.EnrollmentKey)) {
+		writeError(w, 401, "绑定密钥无效或已使用")
+		return
+	}
+	query := url.Values{"secret": {state.Secret}, "issuer": {"RXControl"}, "algorithm": {"SHA1"}, "digits": {"6"}, "period": {"30"}}
+	otpURL := (&url.URL{Scheme: "otpauth", Host: "totp", Path: "/RXControl:Administrator", RawQuery: query.Encode()}).String()
+	qr, err := qrcode.Encode(otpURL, qrcode.Medium, 224)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{
+		"secret": state.Secret, "otpAuthURL": otpURL, "qrDataURL": "data:image/png;base64," + base64.StdEncoding.EncodeToString(qr),
+	})
+}
+
+func (a *app) verifyLogin(w http.ResponseWriter, r *http.Request, enrolling bool) {
+	var body struct {
+		Key  string `json:"key"`
+		Code string `json:"code"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	state, err := a.store.authState(r.Context())
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	fingerprint := browserFingerprint(r)
+	if fingerprint == "" {
+		writeError(w, 400, "无法读取浏览器指纹，请通过 HTTPS 或本机地址访问")
+		return
+	}
+	if enrolling {
+		if state.EnrollmentKey == "" || !hmac.Equal([]byte(strings.TrimSpace(body.Key)), []byte(state.EnrollmentKey)) {
+			writeError(w, 401, "绑定密钥无效或已使用")
+			return
+		}
+	} else if state.EnrollmentKey != "" || !hmac.Equal([]byte(fingerprint), []byte(state.Fingerprint)) {
+		writeError(w, 401, "当前浏览器尚未绑定")
+		return
+	}
+	now := a.now()
+	if !a.attempts.allow(now) {
+		writeError(w, 429, "尝试次数过多，请等待下一轮验证码")
+		return
+	}
+	step, valid := totpStep(state.Secret, strings.TrimSpace(body.Code), now)
+	if !valid {
+		writeError(w, 401, "验证码无效或已过期")
+		return
+	}
+	nonce, err := randomToken(16)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if err := a.store.consumeOTP(r.Context(), state, fingerprint, step); errors.Is(err, sql.ErrNoRows) {
+		writeError(w, 401, "验证码已使用，请等待验证器刷新")
+		return
+	} else if err != nil {
+		serverError(w, err)
+		return
+	}
+	claims := strconv.FormatInt(now.Add(sessionTTL).Unix(), 10) + "." + nonce
+	a.setSession(w, r, claims+"."+a.sessionSignature(claims, fingerprint, state.Secret), int(sessionTTL.Seconds()))
+	writeJSON(w, 200, map[string]bool{"authenticated": true})
+}
+
+func (a *app) logout(w http.ResponseWriter, r *http.Request) {
+	a.setSession(w, r, "", -1)
+	writeJSON(w, 200, map[string]bool{"authenticated": false})
+}

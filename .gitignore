@@ -1,0 +1,6 @@
+/data/
+/dist/
+/rxcontrol
+/rxcontrol.exe
+*.test
+.env

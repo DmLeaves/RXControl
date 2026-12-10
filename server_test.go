@@ -1,0 +1,215 @@
+package main
+
+import (
+	"context"
+	"encoding/base32"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type appTest struct {
+	*testing.T
+	app         *app
+	handler     http.Handler
+	fingerprint string
+	cookie      *http.Cookie
+}
+
+func startTestApp(t *testing.T) *appTest {
+	t.Helper()
+	s, err := openStore(filepath.Join(t.TempDir(), "test #配置.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.db.Close() })
+	if err := s.initAuth(); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := newApp(s, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance.now = func() time.Time { return time.Unix(1690000010, 0) }
+	return &appTest{T: t, app: instance, handler: instance.routes(), fingerprint: strings.Repeat("1a", 32)}
+}
+
+func (f *appTest) call(method, path string, payload any, expected int, result any) *httptest.ResponseRecorder {
+	f.Helper()
+	var body strings.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			f.Fatal(err)
+		}
+		body.Reset(string(data))
+	}
+	req := httptest.NewRequest(method, path, &body)
+	req.Header.Set(fingerprintHeader, f.fingerprint)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if f.cookie != nil {
+		req.AddCookie(f.cookie)
+	}
+	response := httptest.NewRecorder()
+	f.handler.ServeHTTP(response, req)
+	if response.Code != expected {
+		f.Fatalf("%s %s: got HTTP %d, want %d (%s)", method, path, response.Code, expected, response.Body)
+	}
+	if result != nil {
+		if err := json.Unmarshal(response.Body.Bytes(), result); err != nil {
+			f.Fatal(err)
+		}
+	}
+	return response
+}
+
+func (f *appTest) enroll() string {
+	f.Helper()
+	state, err := f.app.store.authState(context.Background())
+	if err != nil {
+		f.Fatal(err)
+	}
+	var qr map[string]string
+	f.call("POST", "/api/enroll/prepare", map[string]string{"key": "wrong"}, 401, nil)
+	f.call("POST", "/api/enroll/prepare", map[string]string{"key": state.EnrollmentKey}, 200, &qr)
+	if qr["secret"] != state.Secret || !strings.HasPrefix(qr["qrDataURL"], "data:image/png;base64,") {
+		f.Fatal("enrollment QR or secret missing")
+	}
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(state.Secret)
+	if err != nil {
+		f.Fatal(err)
+	}
+	code := totpCode(key, f.app.now().Unix()/30)
+	result := f.call("POST", "/api/enroll", map[string]string{"key": state.EnrollmentKey, "code": code}, 200, nil)
+	cookies := result.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
+		f.Fatal("session cookie flags")
+	}
+	f.cookie = cookies[0]
+	f.call("POST", "/api/enroll/prepare", map[string]string{"key": state.EnrollmentKey}, 401, nil)
+	return code
+}
+
+func TestBrowserBoundTOTP(t *testing.T) {
+	f := startTestApp(t)
+	f.call("GET", "/api/nodes", nil, 401, nil)
+	code := f.enroll()
+	f.call("GET", "/api/nodes", nil, 200, nil)
+	f.call("POST", "/api/login", map[string]string{"code": code}, 401, nil)
+	oldFingerprint := f.fingerprint
+	f.fingerprint = strings.Repeat("aa", 32)
+	f.call("GET", "/api/nodes", nil, 401, nil)
+	f.call("POST", "/api/login", map[string]string{"code": code}, 401, nil)
+	f.fingerprint = oldFingerprint
+	if err := f.app.store.resetAuth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.call("GET", "/api/nodes", nil, 401, nil)
+	var session map[string]bool
+	f.call("GET", "/api/session", nil, 200, &session)
+	if session["authenticated"] || !session["enrollmentRequired"] {
+		t.Fatal("reset must invalidate sessions and open enrollment")
+	}
+}
+
+func TestTOTPReference(t *testing.T) {
+	// RFC 6238 SHA-1 vector at Unix time 59, reduced to six digits.
+	const reference = "12345678901234567890"
+	if got := totpCode([]byte(reference), 1); got != "287082" {
+		t.Fatalf("wrong TOTP: %s", got)
+	}
+}
+
+func TestSubscriptionsAndRotation(t *testing.T) {
+	f := startTestApp(t)
+	f.enroll()
+	const h = "hysteria2://test-password@hy.example.org:443/?insecure=1&pinSHA256=" +
+		"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&sni=hy.example.org#Hysteria"
+	const v = "vless://9874f775-c5b9-48d4-8bbe-c857da4242e3@vless.example.org:443?security=tls&type=tcp#VLESS"
+	var report struct {
+		Added, Duplicates int
+		Rejected          []importIssue
+	}
+	f.call("POST", "/api/nodes/import", map[string]any{
+		"text": h + "\r\ninvalid\r\n" + h, "tags": []string{"香港", "香港"},
+	}, 200, &report)
+	if report.Added != 1 || report.Duplicates != 1 || len(report.Rejected) != 1 || report.Rejected[0].Line != 2 {
+		t.Fatalf("wrong import result: %+v", report)
+	}
+	f.call("POST", "/api/nodes/import", map[string]any{
+		"text": base64.RawStdEncoding.EncodeToString([]byte(v)), "tags": []string{"日本"},
+	}, 200, &report)
+	if report.Added != 1 || len(report.Rejected) != 0 {
+		t.Fatalf("wrong Base64 import result: %+v", report)
+	}
+	var nodes []nodeRecord
+	f.call("GET", "/api/nodes", nil, 200, &nodes)
+	if len(nodes) != 2 {
+		t.Fatal("expected two stored nodes")
+	}
+	var selected, tagged, all subscriptionView
+	f.call("POST", "/api/subscriptions", map[string]any{
+		"name": "手选", "mode": "selected", "nodeIds": []int64{nodes[1].ID, nodes[0].ID, nodes[1].ID},
+	}, 201, &selected)
+	f.call("POST", "/api/subscriptions", map[string]any{
+		"name": "分类", "mode": "tags", "tags": []string{"香港", "其它"},
+	}, 201, &tagged)
+	f.call("POST", "/api/subscriptions", map[string]any{"name": "全部", "mode": "all"}, 201, &all)
+	f.call("POST", "/api/subscriptions", map[string]any{
+		"name": "不存在", "mode": "selected", "nodeIds": []int64{999999},
+	}, 400, nil)
+
+	// Subscriptions should work from clients with no browser session or fingerprint.
+	unauth := &appTest{T: t, app: f.app, handler: f.handler}
+	checkLinks := func(view subscriptionView, want ...string) {
+		t.Helper()
+		data := unauth.call("GET", view.V2RayNURL, nil, 200, nil).Body
+		raw, err := base64.StdEncoding.DecodeString(data.String())
+		if err != nil || string(raw) != strings.Join(want, "\n") {
+			t.Fatalf("unexpected subscription body: %q (%v)", raw, err)
+		}
+	}
+	checkLinks(selected, v, h)
+	checkLinks(tagged, h)
+	checkLinks(all, h, v)
+	yamlData := unauth.call("GET", tagged.ClashURL, nil, 200, nil)
+	var clash struct{ Proxies []map[string]any }
+	if err := yaml.Unmarshal(yamlData.Body.Bytes(), &clash); err != nil {
+		t.Fatal(err)
+	}
+	if len(clash.Proxies) != 1 || clash.Proxies[0]["type"] != "hysteria2" || clash.Proxies[0]["fingerprint"] == nil {
+		t.Fatalf("pinned proxy missing: %#v", clash.Proxies)
+	}
+	nodePath := fmt.Sprintf("/api/nodes/%d", nodes[1].ID)
+	f.call("PUT", nodePath, map[string]any{"name": "RXControl", "tags": []string{"香港"}}, 200, nil)
+	renamed := strings.TrimSuffix(v, "VLESS") + "RXControl"
+	checkLinks(tagged, h, renamed)
+	clash = struct{ Proxies []map[string]any }{}
+	yamlData = unauth.call("GET", tagged.ClashURL, nil, 200, nil)
+	if err := yaml.Unmarshal(yamlData.Body.Bytes(), &clash); err != nil {
+		t.Fatal(err)
+	}
+	if len(clash.Proxies) != 2 || clash.Proxies[1]["name"] == "RXControl" {
+		t.Fatal("proxy must not collide with its selection group")
+	}
+	f.call("DELETE", nodePath, nil, 200, nil)
+	checkLinks(selected, h)
+	var rotated subscriptionView
+	f.call("POST", fmt.Sprintf("/api/subscriptions/%d/rotate", selected.ID), struct{}{}, 200, &rotated)
+	unauth.call("GET", selected.V2RayNURL, nil, 404, nil)
+	checkLinks(rotated, h)
+	if !reflect.DeepEqual(rotated.NodeIDs, []int64{nodes[0].ID}) {
+		t.Fatal("deleted node must be removed from stored selections")
+	}
+}

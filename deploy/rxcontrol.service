@@ -1,0 +1,25 @@
+[Unit]
+Description=RXControl subscription manager
+After=network.target
+
+[Service]
+Type=simple
+User=rxcontrol
+Group=rxcontrol
+WorkingDirectory=/opt/rxcontrol
+Environment=RXCONTROL_ADDR=127.0.0.1:8080
+Environment=RXCONTROL_DATA_DIR=/var/lib/rxcontrol
+EnvironmentFile=-/etc/rxcontrol.env
+ExecStart=/opt/rxcontrol/rxcontrol
+Restart=on-failure
+RestartSec=3
+StateDirectory=rxcontrol
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

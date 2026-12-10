@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#11191a">
+  <meta name="referrer" content="no-referrer">
+  <title>RXControl · 订阅管理</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <p class="boot-state" id="boot-state" role="status">正在打开 RXControl…</p>
+
+  <main id="login-view" class="login-view" hidden>
+    <section class="login-card" aria-labelledby="login-title">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">RX</span><span>RXControl</span></div>
+      <h1 id="login-title">登录管理后台</h1>
+      <form id="login-form" class="form-grid">
+        <label class="field">认证器验证码<input id="login-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 位验证码" required></label>
+        <button type="submit" class="button primary">登录</button>
+      </form>
+      <form id="enrollment-key-form" class="form-grid" hidden>
+        <label class="field">首次绑定密钥<input id="enrollment-key" name="key" type="password" autocomplete="off" aria-describedby="enrollment-key-help" required><small id="enrollment-key-help">在服务端运行 rxcontrol setup-code 获取一次性密钥。</small></label>
+        <button type="submit" class="button primary">继续</button>
+      </form>
+      <form id="enrollment-code-form" class="form-grid" hidden>
+        <p class="muted">用认证器扫描二维码，或手动添加密钥。</p>
+        <img id="enrollment-qr" class="enrollment-qr" width="184" height="184" alt="认证器绑定二维码" hidden>
+        <label class="field">认证器密钥<input id="enrollment-secret" readonly spellcheck="false" autocomplete="off"></label>
+        <label class="field">认证器验证码<input id="enrollment-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 位验证码" required></label>
+        <div class="dialog-actions"><button id="enrollment-back" type="button" class="button" data-close>返回</button><button type="submit" class="button primary">绑定并登录</button></div>
+      </form>
+      <p class="feedback login-feedback" id="login-error" role="alert" hidden></p>
+    </section>
+  </main>
+
+  <div class="shell" id="workspace" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="#nodes"><span class="brand-icon" aria-hidden="true">RX</span><span>RXControl</span></a>
+      <nav aria-label="主菜单">
+        <a class="nav-link" data-page="nodes" href="#nodes"><span class="nav-icon" aria-hidden="true">▦</span>节点池<span class="nav-count" id="nav-node-count">0</span></a>
+        <a class="nav-link" data-page="subscriptions" href="#subscriptions"><span class="nav-icon" aria-hidden="true">⛓</span>订阅管理<span class="nav-count" id="nav-sub-count">0</span></a>
+      </nav>
+      <button id="logout-button" class="button logout-button" type="button"><span aria-hidden="true">↪</span> 退出登录</button>
+    </aside>
+
+    <main class="content">
+      <p id="load-error" class="feedback load-error" role="alert" hidden></p>
+      <section id="nodes-view" aria-labelledby="nodes-title">
+        <div class="page-header">
+          <h1 id="nodes-title">节点池</h1>
+          <button id="import-button" class="button primary" type="button"><span aria-hidden="true">＋</span> 导入节点</button>
+        </div>
+        <div class="metrics" aria-label="节点池概览">
+          <div class="metric"><span class="metric-label">节点总数</span><strong id="node-count">0</strong></div>
+          <div class="metric"><span class="metric-label">标签</span><strong id="tag-count">0</strong></div>
+          <div class="metric"><span class="metric-label">Clash 可用节点</span><strong id="clash-count">0</strong></div>
+        </div>
+        <div class="panel">
+          <div class="toolbar">
+            <div class="filters">
+              <input id="node-search" type="search" aria-label="搜索节点" placeholder="搜索名称、协议或服务器">
+              <select id="tag-filter" aria-label="按标签筛选"><option value="">全部标签</option></select>
+            </div>
+            <div class="selection-tools">
+              <span id="selected-count" class="muted" aria-live="polite">已选 0 项</span>
+              <button id="clear-selection" class="button text-button" type="button" hidden>清空</button>
+              <button id="create-selected" class="button outlined" type="button" disabled>生成订阅</button>
+            </div>
+          </div>
+          <div id="node-table-wrap" class="table-wrap" hidden>
+            <table role="table">
+              <thead><tr>
+                <th class="check-cell" scope="col"><label class="select-all-label"><input id="select-all" type="checkbox" aria-label="选中筛选出的节点"><span>全选筛选结果</span></label></th>
+                <th scope="col">节点</th><th scope="col">服务器</th><th scope="col">标签</th><th scope="col">Clash</th><th scope="col">操作</th>
+              </tr></thead>
+              <tbody id="node-rows"></tbody>
+            </table>
+          </div>
+          <div id="node-empty" class="empty" hidden>
+            <span class="empty-icon" aria-hidden="true">▦</span>
+            <h2 id="node-empty-title">还没有节点</h2>
+            <button id="node-empty-action" class="button outlined" type="button">导入节点</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="subscriptions-view" aria-labelledby="subscriptions-title" hidden>
+        <div class="page-header">
+          <h1 id="subscriptions-title">订阅管理</h1>
+          <button id="create-subscription" class="button primary" type="button"><span aria-hidden="true">＋</span> 新建订阅</button>
+        </div>
+        <div id="subscription-list" class="subscription-list"></div>
+        <div id="subscription-empty" class="panel empty" hidden>
+          <span class="empty-icon" aria-hidden="true">⛓</span>
+          <h2>还没有订阅链接</h2>
+          <button id="subscription-empty-action" class="button outlined" type="button">新建订阅</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="import-dialog" aria-labelledby="import-title">
+    <form id="import-form" class="form-grid">
+      <div class="dialog-heading"><h2 id="import-title">导入节点</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <label class="field">分享链接<textarea name="text" rows="7" placeholder="每行粘贴一条链接" required spellcheck="false" autocomplete="off"></textarea></label>
+      <label class="field">添加标签<input name="tags" placeholder="例如 香港，备用" aria-describedby="import-tags-help"><small id="import-tags-help">用逗号分隔，可留空。</small></label>
+      <p class="feedback" data-error role="alert" hidden></p>
+      <div id="import-result" class="import-result" hidden><strong id="import-result-summary" role="status"></strong><ul id="import-rejected"></ul></div>
+      <div class="dialog-actions"><button class="button" type="button" data-close>关闭</button><button type="submit" class="button primary">导入</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="node-dialog" aria-labelledby="node-edit-title">
+    <form id="node-form" class="form-grid">
+      <div class="dialog-heading"><h2 id="node-edit-title">编辑节点</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <label class="field">节点名称<input name="name" required></label>
+      <label class="field">标签<input name="tags" placeholder="用逗号分隔"></label>
+      <p class="feedback" data-error role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-close>取消</button><button type="submit" class="button primary">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="subscription-dialog" aria-labelledby="subscription-edit-title" class="wide-dialog">
+    <form id="subscription-form" class="form-grid">
+      <div class="dialog-heading"><h2 id="subscription-edit-title">新建订阅</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <label class="field">订阅名称<input name="name" placeholder="例如 我的备用节点" required></label>
+      <label class="field">包含节点<select name="mode"><option value="selected">指定节点</option><option value="all">全部节点</option><option value="tags">匹配任一标签</option></select></label>
+      <fieldset id="subscription-nodes" class="picker"><legend>勾选节点</legend><div id="node-picker" class="picker-items"></div></fieldset>
+      <fieldset id="subscription-tags" class="picker" hidden><legend>勾选标签</legend><div id="tag-picker" class="picker-items tag-picker"></div></fieldset>
+      <p id="subscription-preview" class="muted" aria-live="polite"></p>
+      <p class="feedback" data-error role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-close>取消</button><button type="submit" class="button primary">保存订阅</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <form id="confirm-form" class="form-grid">
+      <div class="dialog-heading"><h2 id="confirm-title"></h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <p id="confirm-message"></p>
+      <p class="feedback" data-error role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-close autofocus>取消</button><button id="confirm-submit" class="button danger" type="submit">确认</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="copy-dialog" aria-labelledby="copy-title">
+    <div class="form-grid">
+      <div class="dialog-heading"><h2 id="copy-title">复制链接</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <label class="field">请选择并复制链接<input id="manual-copy" readonly spellcheck="false" autocomplete="off"></label>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

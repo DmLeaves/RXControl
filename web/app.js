@@ -1,0 +1,693 @@
+"use strict";
+
+const byId = id => document.getElementById(id);
+const workspace = byId("workspace");
+const loginView = byId("login-view");
+const importDialog = byId("import-dialog");
+const nodeDialog = byId("node-dialog");
+const subscriptionDialog = byId("subscription-dialog");
+const confirmation = byId("confirm-dialog");
+const subscriptionForm = byId("subscription-form");
+const state = {
+  nodes: [],
+  subscriptions: [],
+  selected: new Set(),
+  loaded: false,
+  generation: 0,
+};
+const schemes = {
+  vless: "VLESS", vmess: "VMess", trojan: "Trojan", ss: "Shadowsocks",
+  hysteria2: "Hysteria2", tuic: "TUIC", anytls: "AnyTLS",
+};
+let editedNode;
+let editedSubscription;
+let pendingConfirmation;
+let toastTimer;
+let fingerprint;
+let enrollmentKey;
+
+function browserFamily() {
+  const userAgent = navigator.userAgent;
+  if (/\b(?:EdgA?|EdgiOS)\//i.test(userAgent)) return "edge";
+  if (/\b(?:Firefox|FxiOS)\//i.test(userAgent)) return "firefox";
+  if (/\b(?:OPR|Opera)\//i.test(userAgent)) return "opera";
+  if (/\b(?:Chrome|Chromium|CriOS)\//i.test(userAgent)) return "chromium";
+  if (/\bSafari\//i.test(userAgent)) return "safari";
+  return "other";
+}
+
+function hex(bytes) {
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function deviceFingerprint() {
+  if (!window.isSecureContext || !window.crypto?.subtle) {
+    throw new Error("请使用 HTTPS 或在 localhost 打开管理后台。");
+  }
+  const key = "rxcontrol.device";
+  let identifier;
+  try {
+    identifier = localStorage.getItem(key);
+    if (!/^[0-9a-f]{64}$/.test(identifier || "")) {
+      identifier = hex(crypto.getRandomValues(new Uint8Array(32)));
+      localStorage.setItem(key, identifier);
+    }
+  } catch {
+    throw new Error("请允许此站点使用浏览器存储，以便识别已绑定的设备。");
+  }
+  const platform = navigator.userAgentData?.platform || navigator.platform || "other";
+  const signals = [identifier, platform.toLowerCase(), navigator.language.toLowerCase(), browserFamily()];
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(signals)));
+  return hex(new Uint8Array(digest));
+}
+
+function element(tag, className, content) {
+  const item = document.createElement(tag);
+  if (className) item.className = className;
+  if (content != null) item.textContent = content;
+  return item;
+}
+
+function button(label, className, action) {
+  const item = element("button", `button ${className}`, label);
+  item.type = "button";
+  item.addEventListener("click", action);
+  return item;
+}
+
+function feedback(target, message = "") {
+  target.textContent = message;
+  target.hidden = !message;
+}
+
+function notify(message) {
+  const toast = byId("toast");
+  feedback(toast, message);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => feedback(toast), 3300);
+}
+
+async function request(path, method = "GET", payload) {
+  const headers = { "X-RXControl-Fingerprint": fingerprint };
+  const init = { method, headers, credentials: "same-origin", cache: "no-store" };
+  if (payload !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(payload);
+  }
+  let response;
+  try {
+    response = await fetch(`/api${path}`, init);
+  } catch {
+    throw new Error("暂时无法连接后台，请稍后重试。");
+  }
+  const data = await response.json().catch(() => null);
+  if (response.status === 401 && !["/login", "/session", "/enroll", "/enroll/prepare"].includes(path)) {
+    showLogin("登录已过期，请重新登录。");
+  }
+  if (!response.ok) throw new Error(data?.error || `请求失败（${response.status}）`);
+  return data;
+}
+
+function clearEnrollment() {
+  enrollmentKey = undefined;
+  byId("enrollment-key-form").reset();
+  byId("enrollment-code-form").reset();
+  const qr = byId("enrollment-qr");
+  qr.removeAttribute("src");
+  qr.hidden = true;
+  byId("enrollment-secret").value = "";
+}
+
+function showEnrollmentKey() {
+  clearEnrollment();
+  byId("login-title").textContent = "绑定认证器";
+  byId("login-form").hidden = true;
+  byId("enrollment-code-form").hidden = true;
+  byId("enrollment-key-form").hidden = false;
+  feedback(byId("login-error"));
+  byId("enrollment-key").focus();
+}
+
+function showLogin(message = "", enrollmentRequired = false) {
+  state.generation += 1;
+  state.nodes = [];
+  state.subscriptions = [];
+  state.selected.clear();
+  state.loaded = false;
+  editedNode = undefined;
+  editedSubscription = undefined;
+  pendingConfirmation = undefined;
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  byId("import-form").reset();
+  byId("node-form").reset();
+  byId("subscription-form").reset();
+  byId("login-form").reset();
+  byId("manual-copy").value = "";
+  byId("node-rows").replaceChildren();
+  byId("subscription-list").replaceChildren();
+  byId("boot-state").hidden = true;
+  workspace.hidden = true;
+  loginView.hidden = false;
+  clearEnrollment();
+  byId("login-form").hidden = !fingerprint || enrollmentRequired;
+  byId("enrollment-code-form").hidden = true;
+  byId("enrollment-key-form").hidden = !enrollmentRequired;
+  byId("login-title").textContent = enrollmentRequired ? "绑定认证器" : "登录管理后台";
+  feedback(byId("login-error"), message);
+  feedback(byId("toast"));
+  byId(enrollmentRequired ? "enrollment-key" : "login-code").focus();
+}
+
+function currentPage() {
+  return location.hash === "#subscriptions" ? "subscriptions" : "nodes";
+}
+
+function renderPage() {
+  const page = currentPage();
+  byId("nodes-view").hidden = page !== "nodes";
+  byId("subscriptions-view").hidden = page !== "subscriptions";
+  for (const link of document.querySelectorAll("[data-page]")) {
+    if (link.dataset.page === page) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+
+async function showWorkspace() {
+  byId("boot-state").hidden = true;
+  loginView.hidden = true;
+  workspace.hidden = false;
+  byId("login-form").reset();
+  clearEnrollment();
+  byId("node-search").value = "";
+  byId("tag-filter").value = "";
+  renderPage();
+  render();
+  await reload();
+}
+
+async function reload() {
+  const generation = ++state.generation;
+  feedback(byId("load-error"));
+  try {
+    const [nodes, subscriptions] = await Promise.all([request("/nodes"), request("/subscriptions")]);
+    if (generation !== state.generation) return;
+    state.nodes = nodes || [];
+    state.subscriptions = subscriptions || [];
+    state.loaded = true;
+    const existing = new Set(state.nodes.map(node => node.id));
+    for (const id of state.selected) {
+      if (!existing.has(id)) state.selected.delete(id);
+    }
+    render();
+  } catch (error) {
+    if (generation === state.generation) feedback(byId("load-error"), error.message);
+  }
+}
+
+function tagsOf(node) {
+  return node.tags || [];
+}
+
+function allTags() {
+  return [...new Set(state.nodes.flatMap(tagsOf))].sort((left, right) => left.localeCompare(right, "zh-CN"));
+}
+
+function readTags(value) {
+  return [...new Set(value.split(/[,，\n]/u).map(tag => tag.trim()).filter(Boolean))];
+}
+
+function displayServer(node) {
+  const server = node.server.includes(":") && !node.server.startsWith("[") ? `[${node.server}]` : node.server;
+  return `${server}:${node.port}`;
+}
+
+function filteredNodes() {
+  const search = byId("node-search").value.trim().toLowerCase();
+  const tag = byId("tag-filter").value;
+  return state.nodes.filter(node => (!tag || tagsOf(node).includes(tag)) &&
+    (!search || [node.name, displayServer(node), node.scheme, schemes[node.scheme], ...tagsOf(node)]
+      .some(field => field?.toLowerCase().includes(search))));
+}
+
+function renderSelection() {
+  byId("selected-count").textContent = `已选 ${state.selected.size} 项`;
+  byId("clear-selection").hidden = !state.selected.size;
+  byId("create-selected").disabled = !state.selected.size;
+  const visible = filteredNodes();
+  const visibleSelected = visible.filter(node => state.selected.has(node.id)).length;
+  const selectAll = byId("select-all");
+  selectAll.disabled = !visible.length;
+  selectAll.checked = !!visible.length && visibleSelected === visible.length;
+  selectAll.indeterminate = visibleSelected > 0 && visibleSelected < visible.length;
+  for (const checkbox of byId("node-rows").querySelectorAll("input[data-node-id]")) {
+    checkbox.checked = state.selected.has(Number(checkbox.dataset.nodeId));
+    checkbox.closest("tr").classList.toggle("selected", checkbox.checked);
+  }
+}
+
+function pill(text, style = "") {
+  return element("span", `pill ${style}`, text);
+}
+
+function renderNodeTable() {
+  const nodes = filteredNodes();
+  const rows = document.createDocumentFragment();
+  for (const node of nodes) {
+    const row = element("tr");
+    const selectCell = element("td", "check-cell");
+    const checkbox = element("input");
+    checkbox.type = "checkbox";
+    checkbox.dataset.nodeId = node.id;
+    checkbox.setAttribute("aria-label", `选中 ${node.name}`);
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) state.selected.add(node.id);
+      else state.selected.delete(node.id);
+      renderSelection();
+    });
+    selectCell.append(checkbox);
+    const identity = element("td", "node-identity");
+    identity.append(element("strong", "node-name", node.name), pill(schemes[node.scheme] || node.scheme, "protocol"));
+    const endpoint = element("td", "endpoint", displayServer(node));
+    const tags = element("td", "node-tags");
+    if (tagsOf(node).length) {
+      const list = element("div", "tag-list");
+      for (const tag of tagsOf(node)) list.append(pill(tag));
+      tags.append(list);
+    } else {
+      tags.append(element("span", "muted", "—"));
+    }
+    const clash = element("td", "node-clash");
+    clash.append(pill(node.clash ? "可导入" : "会跳过", node.clash ? "supported" : "unavailable"));
+    const actions = element("td", "node-actions");
+    const actionsList = element("div", "row-actions");
+    actionsList.append(
+      button("复制", "compact", () => copy(node.uri, "节点链接已复制")),
+      button("编辑", "compact", () => openNodeEditor(node)),
+      button("删除", "compact danger-text", () => openConfirmation("删除节点", `删除「${node.name}」后，相关订阅会移除该节点。`, "删除", async () => {
+        await request(`/nodes/${node.id}`, "DELETE");
+        return "节点已删除";
+      })),
+    );
+    actions.append(actionsList);
+    row.append(selectCell, identity, endpoint, tags, clash, actions);
+    rows.append(row);
+  }
+  byId("node-rows").replaceChildren(rows);
+  byId("node-table-wrap").hidden = !nodes.length;
+  byId("node-empty").hidden = !!nodes.length || !state.loaded;
+  byId("node-empty-title").textContent = state.nodes.length ? "没有符合条件的节点" : "还没有节点";
+  byId("node-empty-action").textContent = state.nodes.length ? "清除筛选" : "导入节点";
+  renderSelection();
+}
+
+function matchingNodes(mode, ids, tags) {
+  if (mode === "all") return state.nodes;
+  if (mode === "tags") {
+    const include = new Set(tags);
+    return state.nodes.filter(node => tagsOf(node).some(tag => include.has(tag)));
+  }
+  const include = new Set(ids);
+  return state.nodes.filter(node => include.has(node.id));
+}
+
+function nodeSummary(nodes) {
+  const eligible = nodes.filter(node => node.clash).length;
+  return `${nodes.length} 个节点 · Clash ${eligible} 个可导入`;
+}
+
+function renderSubscriptionList() {
+  const entries = document.createDocumentFragment();
+  for (const subscription of state.subscriptions) {
+    const card = element("article", "panel subscription-card");
+    const heading = element("div", "subscription-heading");
+    heading.append(element("h2", "", subscription.name), pill({ all: "全部节点", selected: "指定节点", tags: "按标签" }[subscription.mode], "protocol"));
+    const detail = element("p", "muted", nodeSummary(matchingNodes(subscription.mode, subscription.nodeIds || [], subscription.tags || [])));
+    card.append(heading, detail);
+    if (subscription.mode === "tags") {
+      const labels = element("div", "tag-list");
+      for (const tag of subscription.tags || []) labels.append(pill(tag));
+      card.append(labels);
+    }
+    const actions = element("div", "subscription-actions");
+    const v2rayn = button("复制 v2rayN 链接", "outlined", () => copySubscriptionURL(subscription.v2raynURL, "v2rayN"));
+    const clash = button("复制 Clash 链接", "outlined", () => copySubscriptionURL(subscription.clashURL, "Clash"));
+    v2rayn.disabled = !subscription.v2raynURL;
+    clash.disabled = !subscription.clashURL;
+    actions.append(v2rayn, clash);
+    const management = element("div", "subscription-management");
+    management.append(
+      button("编辑", "compact", () => openSubscription(subscription)),
+      button("重置链接", "compact", () => openConfirmation("重置订阅链接", `重置「${subscription.name}」后，两个旧订阅地址都会失效。`, "重置链接", async () => {
+        await request(`/subscriptions/${subscription.id}/rotate`, "POST", {});
+        subscription.v2raynURL = "";
+        subscription.clashURL = "";
+        renderSubscriptionList();
+        return "订阅链接已重置";
+      })),
+      button("删除", "compact danger-text", () => openConfirmation("删除订阅", `删除「${subscription.name}」后，两个订阅地址都会失效。`, "删除", async () => {
+        await request(`/subscriptions/${subscription.id}`, "DELETE");
+        state.subscriptions = state.subscriptions.filter(item => item.id !== subscription.id);
+        render();
+        return "订阅已删除";
+      })),
+    );
+    card.append(actions, management);
+    entries.append(card);
+  }
+  byId("subscription-list").replaceChildren(entries);
+  byId("subscription-empty").hidden = !!state.subscriptions.length || !state.loaded;
+}
+
+function render() {
+  const tags = allTags();
+  const tagFilter = byId("tag-filter");
+  const previousFilter = tagFilter.value;
+  tagFilter.replaceChildren(new Option("全部标签", ""), ...tags.map(tag => new Option(tag, tag)));
+  if (tags.includes(previousFilter)) tagFilter.value = previousFilter;
+  byId("node-count").textContent = state.nodes.length;
+  byId("nav-node-count").textContent = state.nodes.length;
+  byId("nav-sub-count").textContent = state.subscriptions.length;
+  byId("tag-count").textContent = tags.length;
+  byId("clash-count").textContent = state.nodes.filter(node => node.clash).length;
+  renderNodeTable();
+  renderSubscriptionList();
+}
+
+async function copy(value, message) {
+  if (!value) return;
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(value);
+      notify(message);
+      return;
+    }
+  } catch {
+    // Plain HTTP deployments can use selection-based copying.
+  }
+  const target = element("textarea", "clipboard-buffer");
+  target.value = value;
+  target.readOnly = true;
+  document.body.append(target);
+  target.select();
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch {
+    // Some clients require manual clipboard access.
+  } finally {
+    target.remove();
+  }
+  if (copied) notify(message);
+  else {
+    const manual = byId("manual-copy");
+    manual.value = value;
+    byId("copy-dialog").showModal();
+    manual.focus();
+    manual.select();
+  }
+}
+
+function copySubscriptionURL(value, client) {
+  try {
+    const url = new URL(value, location.href);
+    if (!["https:", "http:"].includes(url.protocol)) throw new Error();
+    copy(url.href, `${client} 订阅链接已复制`);
+  } catch {
+    notify("订阅地址无效。");
+  }
+}
+
+function setBusy(form, busy) {
+  form.setAttribute("aria-busy", String(busy));
+  for (const control of form.querySelectorAll("button[type=submit], [data-close]")) control.disabled = busy;
+}
+
+async function runDialogAction(form, run) {
+  if (form.getAttribute("aria-busy") === "true") return;
+  const target = form.querySelector("[data-error]");
+  feedback(target);
+  setBusy(form, true);
+  try {
+    await run();
+  } catch (error) {
+    if (form.closest("dialog").open) feedback(target, error.message);
+  } finally {
+    setBusy(form, false);
+  }
+}
+
+function openImport() {
+  const form = byId("import-form");
+  form.reset();
+  feedback(form.querySelector("[data-error]"));
+  byId("import-rejected").replaceChildren();
+  byId("import-result").hidden = true;
+  importDialog.showModal();
+  form.elements.text.focus();
+}
+
+function openNodeEditor(node) {
+  const form = byId("node-form");
+  editedNode = node.id;
+  form.elements.name.value = node.name;
+  form.elements.tags.value = tagsOf(node).join("，");
+  feedback(form.querySelector("[data-error]"));
+  nodeDialog.showModal();
+  form.elements.name.focus();
+}
+
+function addPickerOption(container, key, value, text, checked, secondary = "") {
+  const label = element("label", "picker-option");
+  const input = element("input");
+  input.type = "checkbox";
+  input.name = key;
+  input.value = value;
+  input.checked = checked;
+  label.append(input, element("span", "picker-label", text));
+  if (secondary) label.append(element("small", "muted", secondary));
+  container.append(label);
+}
+
+function subscriptionSelection() {
+  const data = new FormData(subscriptionForm);
+  const mode = data.get("mode");
+  return {
+    name: data.get("name").trim(),
+    mode,
+    nodeIds: mode === "selected" ? data.getAll("nodeIds").map(Number) : [],
+    tags: mode === "tags" ? data.getAll("tags") : [],
+  };
+}
+
+function updateSubscriptionPicker() {
+  const pick = subscriptionSelection();
+  byId("subscription-nodes").hidden = pick.mode !== "selected";
+  byId("subscription-tags").hidden = pick.mode !== "tags";
+  byId("subscription-preview").textContent = nodeSummary(matchingNodes(pick.mode, pick.nodeIds, pick.tags));
+}
+
+function openSubscription(subscription, selection = []) {
+  editedSubscription = subscription?.id;
+  subscriptionForm.elements.name.value = subscription?.name || "";
+  subscriptionForm.elements.mode.value = subscription?.mode || (selection.length ? "selected" : "all");
+  byId("subscription-edit-title").textContent = editedSubscription ? "编辑订阅" : "新建订阅";
+  const ids = new Set(subscription?.nodeIds || selection);
+  const tags = new Set(subscription?.tags || []);
+  const nodePicker = byId("node-picker");
+  nodePicker.replaceChildren();
+  for (const node of state.nodes) addPickerOption(nodePicker, "nodeIds", node.id, node.name, ids.has(node.id), displayServer(node));
+  if (!state.nodes.length) nodePicker.append(element("p", "muted", "导入节点后即可选择。"));
+  const tagPicker = byId("tag-picker");
+  tagPicker.replaceChildren();
+  const availableTags = new Set([...allTags(), ...tags]);
+  for (const tag of availableTags) addPickerOption(tagPicker, "tags", tag, tag, tags.has(tag));
+  if (!availableTags.size) tagPicker.append(element("p", "muted", "添加标签后即可选择。"));
+  feedback(subscriptionForm.querySelector("[data-error]"));
+  updateSubscriptionPicker();
+  subscriptionDialog.showModal();
+  subscriptionForm.elements.name.focus();
+}
+
+function openConfirmation(title, message, label, action) {
+  byId("confirm-title").textContent = title;
+  byId("confirm-message").textContent = message;
+  const submit = byId("confirm-submit");
+  submit.textContent = label;
+  feedback(confirmation.querySelector("[data-error]"));
+  pendingConfirmation = action;
+  confirmation.showModal();
+}
+
+for (const dialog of document.querySelectorAll("dialog")) {
+  for (const close of dialog.querySelectorAll("[data-close]")) close.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", event => {
+    if (dialog.querySelector('[aria-busy="true"]')) event.preventDefault();
+  });
+}
+byId("copy-dialog").addEventListener("close", () => { byId("manual-copy").value = ""; });
+
+async function submitAuthentication(event, run) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (form.getAttribute("aria-busy") === "true") return;
+  setBusy(form, true);
+  feedback(byId("login-error"));
+  try {
+    await run(form);
+  } catch (error) {
+    feedback(byId("login-error"), error.message);
+    form.querySelector("input:not([readonly])")?.focus();
+  } finally {
+    setBusy(form, false);
+  }
+}
+
+byId("login-form").addEventListener("submit", event => {
+  submitAuthentication(event, async form => {
+    await request("/login", "POST", { code: form.elements.code.value });
+    await showWorkspace();
+  });
+});
+
+byId("enrollment-key-form").addEventListener("submit", event => {
+  submitAuthentication(event, async form => {
+    const key = form.elements.key.value.trim();
+    const profile = await request("/enroll/prepare", "POST", { key });
+    if (typeof profile?.secret !== "string" || !profile.secret) throw new Error("认证器绑定信息不完整。");
+    enrollmentKey = key;
+    form.reset();
+    form.hidden = true;
+    const qr = byId("enrollment-qr");
+    if (typeof profile.qrDataURL === "string" && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(profile.qrDataURL)) {
+      qr.src = profile.qrDataURL;
+      qr.hidden = false;
+    }
+    byId("enrollment-secret").value = profile.secret;
+    byId("enrollment-code-form").hidden = false;
+    byId("enrollment-code").focus();
+  });
+});
+
+byId("enrollment-code-form").addEventListener("submit", event => {
+  submitAuthentication(event, async form => {
+    await request("/enroll", "POST", { key: enrollmentKey, code: form.elements.code.value });
+    await showWorkspace();
+  });
+});
+
+byId("enrollment-back").addEventListener("click", showEnrollmentKey);
+
+byId("logout-button").addEventListener("click", async event => {
+  const control = event.currentTarget;
+  control.disabled = true;
+  try {
+    await request("/logout", "POST", {});
+    showLogin();
+  } catch (error) {
+    if (!workspace.hidden) notify(error.message);
+  } finally {
+    control.disabled = false;
+  }
+});
+
+window.addEventListener("hashchange", renderPage);
+byId("node-search").addEventListener("input", renderNodeTable);
+byId("tag-filter").addEventListener("change", renderNodeTable);
+byId("select-all").addEventListener("change", event => {
+  for (const node of filteredNodes()) {
+    if (event.currentTarget.checked) state.selected.add(node.id);
+    else state.selected.delete(node.id);
+  }
+  renderSelection();
+});
+byId("clear-selection").addEventListener("click", () => {
+  state.selected.clear();
+  renderSelection();
+});
+byId("create-selected").addEventListener("click", () => openSubscription(undefined, [...state.selected]));
+byId("create-subscription").addEventListener("click", () => openSubscription());
+byId("subscription-empty-action").addEventListener("click", () => openSubscription());
+byId("import-button").addEventListener("click", openImport);
+byId("node-empty-action").addEventListener("click", () => {
+  if (!state.nodes.length) return openImport();
+  byId("node-search").value = "";
+  byId("tag-filter").value = "";
+  renderNodeTable();
+});
+
+byId("import-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const text = form.elements.text.value;
+  const tags = readTags(form.elements.tags.value);
+  runDialogAction(form, async () => {
+    if (!text.trim()) throw new Error("请粘贴至少一条分享链接。");
+    const result = await request("/nodes/import", "POST", { text, tags });
+    const rejected = result.rejected || [];
+    const summary = `导入 ${result.added} 条，重复 ${result.duplicates} 条，失败 ${rejected.length} 条。`;
+    if (rejected.length) {
+      byId("import-result-summary").textContent = summary;
+      byId("import-rejected").replaceChildren(...rejected.map(item => element("li", "", `第 ${item.line} 行 · ${item.reason}`)));
+      byId("import-result").hidden = false;
+    } else {
+      importDialog.close();
+      form.reset();
+      notify(summary);
+    }
+    if (result.added) await reload();
+  });
+});
+
+byId("node-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const name = form.elements.name.value.trim();
+  const tags = readTags(form.elements.tags.value);
+  runDialogAction(form, async () => {
+    if (!name) throw new Error("请输入节点名称。");
+    await request(`/nodes/${editedNode}`, "PUT", { name, tags });
+    nodeDialog.close();
+    notify("节点已保存");
+    await reload();
+  });
+});
+
+subscriptionForm.addEventListener("change", updateSubscriptionPicker);
+subscriptionForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const payload = subscriptionSelection();
+  runDialogAction(subscriptionForm, async () => {
+    if (!payload.name) throw new Error("请输入订阅名称。");
+    if (payload.mode === "selected" && !payload.nodeIds.length) throw new Error("请至少勾选一个节点。");
+    if (payload.mode === "tags" && !payload.tags.length) throw new Error("请至少勾选一个标签。");
+    if (editedSubscription) await request(`/subscriptions/${editedSubscription}`, "PUT", payload);
+    else await request("/subscriptions", "POST", payload);
+    subscriptionDialog.close();
+    location.hash = "subscriptions";
+    notify("订阅已保存");
+    await reload();
+  });
+});
+
+byId("confirm-form").addEventListener("submit", event => {
+  event.preventDefault();
+  runDialogAction(event.currentTarget, async () => {
+    const message = await pendingConfirmation();
+    confirmation.close();
+    notify(message);
+    await reload();
+  });
+});
+
+async function start() {
+  try {
+    fingerprint = await deviceFingerprint();
+    const session = await request("/session");
+    if (session?.authenticated) await showWorkspace();
+    else showLogin("", session?.enrollmentRequired);
+  } catch (error) {
+    showLogin(error.message);
+  }
+}
+
+start();
