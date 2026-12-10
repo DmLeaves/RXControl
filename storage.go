@@ -20,14 +20,15 @@ type store struct {
 }
 
 type nodeRecord struct {
-	ID        int64    `json:"id"`
-	Name      string   `json:"name"`
-	Scheme    string   `json:"scheme"`
-	Server    string   `json:"server"`
-	Port      int      `json:"port"`
-	URI       string   `json:"uri"`
-	Tags      []string `json:"tags"`
-	CreatedAt string   `json:"createdAt"`
+	ID        int64            `json:"id"`
+	Name      string           `json:"name"`
+	Scheme    string           `json:"scheme"`
+	Server    string           `json:"server"`
+	Port      int              `json:"port"`
+	URI       string           `json:"uri"`
+	Tags      []string         `json:"tags"`
+	CreatedAt string           `json:"createdAt"`
+	Network   *nodeNetworkInfo `json:"network,omitempty"`
 }
 
 type subscription struct {
@@ -75,6 +76,11 @@ func openStore(path string) (*store, error) {
 		CREATE TABLE IF NOT EXISTS node_auto_tags (
 			node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
 			uri_hash TEXT NOT NULL, tags TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS node_networks (
+			node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+			asn_name TEXT NOT NULL, asn_type TEXT NOT NULL,
+			company_name TEXT NOT NULL, company_type TEXT NOT NULL
 		);
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			name TEXT PRIMARY KEY
@@ -130,6 +136,10 @@ func openStore(path string) (*store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := s.migrateCompactNodeTags(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -178,6 +188,13 @@ func (s *store) nodes(ctx context.Context) ([]nodeRecord, map[int64]*nodeHealth,
 	health, err := readNodeHealth(ctx, tx)
 	if err != nil {
 		return nil, nil, err
+	}
+	networks, err := readNodeNetworks(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range nodes {
+		nodes[i].Network = networks[nodes[i].ID]
 	}
 	return nodes, health, tx.Commit()
 }

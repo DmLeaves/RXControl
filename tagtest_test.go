@@ -65,11 +65,10 @@ func TestNodeTagTestUsesPendingScopeAndPublicMetadata(t *testing.T) {
 		if address != ip {
 			return nodeGeo{}, fmt.Errorf("unexpected IP: %v", address)
 		}
-		return nodeGeo{Country: "Australia", CountryCode: "AU", Region: "Queensland", City: "Brisbane", Timezone: "Australia/Brisbane",
-			ISP: "Test Carrier", ASN: "AS13335", Organization: "Different Organization", Datacenter: true}, nil
+		return nodeGeo{CountryCode: "AU", ASNType: "isp", CompanyType: "isp", ASNName: "Test Carrier", CompanyName: "Test Carrier"}, nil
 	}
 	var sub subscriptionView
-	f.call("POST", "/api/subscriptions", map[string]any{"name": "按运营商", "mode": "tags", "tags": []string{"ISP:Test Carrier"}}, 201, &sub)
+	f.call("POST", "/api/subscriptions", map[string]any{"name": "双 ISP", "mode": "tags", "tags": []string{"双ISP"}}, 201, &sub)
 	const clashType = "type: trojan"
 	if strings.Contains(f.call("GET", sub.ClashURL, nil, 200, nil).Body.String(), clashType) {
 		t.Fatal("empty tag feed unexpectedly included a node")
@@ -85,13 +84,12 @@ func TestNodeTagTestUsesPendingScopeAndPublicMetadata(t *testing.T) {
 	}
 	f.call("GET", "/api/nodes", nil, 200, &views)
 	for _, view := range views[:2] {
-		if slices.Contains(view.Tags, pendingTestTag) || view.Health == nil {
+		if !slices.Equal(view.Tags, []string{"AU", "双ISP", "Trojan"}) || view.Health == nil || view.Network == nil {
 			t.Fatalf("testing did not finalize tags and health: %+v", view)
 		}
-		for _, tag := range []string{"IP:1.1.1.1", "IPv4", "ISP:Test Carrier", "ASN:AS13335", "组织:Different Organization", "城市:Brisbane", "数据中心"} {
-			if !slices.Contains(view.Tags, tag) {
-				t.Fatalf("missing label %q in %v", tag, view.Tags)
-			}
+		if view.Network.ASNName != "Test Carrier" || view.Network.CompanyName != "Test Carrier" ||
+			view.Network.ASNType != "isp" || view.Network.CompanyType != "isp" {
+			t.Fatalf("missing ASN and company details: %+v", view.Network)
 		}
 	}
 	if views[0].Health.Status != "online" || views[1].Health.Status != "offline" || views[2].Health != nil {
@@ -112,18 +110,40 @@ func TestNodeTagTestUsesPendingScopeAndPublicMetadata(t *testing.T) {
 		t.Fatalf("failed lookup should be retryable: %+v", progress)
 	}
 	f.call("GET", "/api/nodes", nil, 200, &nodes)
-	if tags := nodes[2].Tags; !slices.Contains(tags, "手工标签") || !slices.Contains(tags, "IP:1.1.1.1") || !slices.Contains(tags, pendingTestTag) {
+	if tags := nodes[2].Tags; !slices.Equal(tags, []string{"手工标签", "Trojan", pendingTestTag}) {
 		t.Fatalf("retry discarded manual or known labels: %v", tags)
 	}
 	f.app.tagTester.lookup = func(context.Context, netip.Addr) (nodeGeo, error) {
-		return nodeGeo{ISP: "New Carrier"}, nil
+		return nodeGeo{CountryCode: "US", ASNType: "isp", CompanyType: "hosting", ASNName: "New Carrier", CompanyName: "New Host"}, nil
 	}
 	f.call("POST", nodeTagTestPath, map[string]any{"nodeIds": []int64{nodes[0].ID, nodes[2].ID}}, 200, nil)
 	waitForNodeTagTest(f)
 	f.call("GET", "/api/nodes", nil, 200, &nodes)
-	if slices.Contains(nodes[0].Tags, "ISP:Test Carrier") || !slices.Contains(nodes[0].Tags, "ISP:New Carrier") ||
+	if !slices.Equal(nodes[0].Tags, []string{"US", "单ISP", "单IDC", "Trojan"}) ||
 		slices.Contains(nodes[2].Tags, pendingTestTag) || !slices.Contains(nodes[2].Tags, "手工标签") {
 		t.Fatalf("retests did not replace old metadata and preserve manual tags: %+v", nodes)
+	}
+}
+
+func TestNetworkTagsClassifyISPAndIDCIndependently(t *testing.T) {
+	tests := []struct {
+		asn, company string
+		want         []string
+	}{
+		{"isp", "ISP", []string{"CA", "双ISP", "VLESS"}},
+		{"hosting", "IDC", []string{"CA", "双IDC", "VLESS"}},
+		{"business", "isp", []string{"CA", "单ISP", "VLESS"}},
+		{"isp", "hosting", []string{"CA", "单ISP", "单IDC", "VLESS"}},
+		{"education", "hosting", []string{"CA", "单IDC", "VLESS"}},
+		{"business", "government", []string{"CA", "VLESS"}},
+		{"isp", "unknown", []string{"CA", "VLESS"}},
+		{"", "hosting", []string{"CA", "VLESS"}},
+	}
+	for _, test := range tests {
+		geo := nodeGeo{CountryCode: " ca ", ASNType: test.asn, CompanyType: test.company}
+		if got := networkTags(node.Profile{Scheme: "vless"}, geo); !slices.Equal(got, test.want) {
+			t.Errorf("ASN=%q, company=%q: got %v, want %v", test.asn, test.company, got, test.want)
+		}
 	}
 }
 

@@ -175,6 +175,12 @@ tbody tr.selected td { background: #202f2a; }
 .node-name { display: block; max-width: 230px; overflow-wrap: anywhere; margin-bottom: 4px; }
 .endpoint { max-width: 220px; color: var(--muted); font-family: Consolas, "Liberation Mono", monospace; font-size: 12px; overflow-wrap: anywhere; }
 .tag-list { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.tag-list + .network-details { margin-top: 3px; }
+.network-details { max-width: 25rem; font-size: 12px; }
+.network-details summary { width: fit-content; padding-block: 3px; color: var(--accent); cursor: pointer; }
+.network-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 2px 8px; margin: 1px 0 0; }
+.network-details dt { color: var(--muted); }
+.network-details dd { margin: 0; overflow-wrap: anywhere; }
 .pill { display: inline-flex; max-width: 100%; overflow-wrap: anywhere; align-items: center; padding: 2px 7px; border-radius: 5px; background: #253332; color: #cbd7d3; font-size: 11px; line-height: 1.5; }
 .pill.protocol { color: #a4decc; background: #233b34; }
 .pill.supported { background: #243e32; color: #9bebc3; white-space: nowrap; }

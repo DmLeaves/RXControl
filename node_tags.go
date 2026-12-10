@@ -15,6 +15,31 @@ const (
 	maxNodeTags    = 64
 )
 
+type nodeNetworkInfo struct {
+	ASNName     string `json:"asnName,omitempty"`
+	ASNType     string `json:"asnType,omitempty"`
+	CompanyName string `json:"companyName,omitempty"`
+	CompanyType string `json:"companyType,omitempty"`
+}
+
+func readNodeNetworks(ctx context.Context, tx *sql.Tx) (map[int64]*nodeNetworkInfo, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT node_id,asn_name,asn_type,company_name,company_type FROM node_networks")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	networks := make(map[int64]*nodeNetworkInfo)
+	for rows.Next() {
+		var id int64
+		info := &nodeNetworkInfo{}
+		if err := rows.Scan(&id, &info.ASNName, &info.ASNType, &info.CompanyName, &info.CompanyType); err != nil {
+			return nil, err
+		}
+		networks[id] = info
+	}
+	return networks, rows.Err()
+}
+
 func cleanNodeTags(tags []string) ([]string, error) {
 	return cleanTagsWithLimit(tags, maxNodeTags)
 }
@@ -99,7 +124,7 @@ func clearNodeAutoTags(ctx context.Context, tx *sql.Tx, id int64) error {
 }
 
 // applyTestTags reports whether the tested URI is still the node's current URI.
-func (s *store) applyTestTags(ctx context.Context, id int64, uri string, managedTags []string, complete bool) (bool, error) {
+func (s *store) applyTestTags(ctx context.Context, id int64, uri string, managedTags []string, geo nodeGeo, complete bool) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -146,10 +171,41 @@ func (s *store) applyTestTags(ctx context.Context, id int64, uri string, managed
 			return false, err
 		}
 	}
+	if err := saveNodeNetwork(ctx, tx, id, geo, complete); err != nil {
+		return false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func saveNodeNetwork(ctx context.Context, tx *sql.Tx, id int64, geo nodeGeo, complete bool) error {
+	info := nodeNetworkInfo{ASNName: geo.ASNName, ASNType: normalizeISPType(geo.ASNType),
+		CompanyName: geo.CompanyName, CompanyType: normalizeISPType(geo.CompanyType)}
+	if info == (nodeNetworkInfo{}) {
+		if !complete {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, "DELETE FROM node_networks WHERE node_id=?", id)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO node_networks(node_id,asn_name,asn_type,company_name,company_type) VALUES(?,?,?,?,?)
+		ON CONFLICT(node_id) DO UPDATE SET asn_name=excluded.asn_name,asn_type=excluded.asn_type,
+		company_name=excluded.company_name,company_type=excluded.company_type
+		WHERE ?`, id, info.ASNName, info.ASNType, info.CompanyName, info.CompanyType,
+		complete || (info.ASNType != "" && info.CompanyType != ""))
+	return err
+}
+
+func isNetworkTag(label string) bool {
+	switch label {
+	case "单ISP", "双ISP", "单IDC", "双IDC":
+		return true
+	default:
+		return false
+	}
 }
 
 func mergeTestTags(current, previousAuto, managed []string, sameURI, complete bool) ([]string, []string) {
@@ -176,8 +232,13 @@ func mergeTestTags(current, previousAuto, managed []string, sameURI, complete bo
 	candidates := managed
 	if !complete && sameURI {
 		candidates = append([]string(nil), managed...)
+		var hasCountry, hasNetwork bool
+		for _, label := range managed {
+			hasCountry = hasCountry || normalizeCountryCode(label) == label
+			hasNetwork = hasNetwork || isNetworkTag(label)
+		}
 		for _, label := range previousAuto {
-			if visible[label] {
+			if visible[label] && !(hasCountry && normalizeCountryCode(label) == label) && !(hasNetwork && isNetworkTag(label)) {
 				candidates = append(candidates, label)
 			}
 		}

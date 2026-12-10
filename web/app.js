@@ -491,6 +491,36 @@ function pill(text, style = "") {
   return element("span", `pill ${style}`, text);
 }
 
+const networkTypeLabels = new Map([
+  ["hosting", "IDC"], ["idc", "IDC"], ["datacenter", "IDC"],
+  ["isp", "ISP"], ["business", "企业"],
+  ["education", "教育"], ["government", "政府"], ["banking", "金融"], ["other", "其他"],
+]);
+
+function nodeNetworkDetails(node) {
+  const network = node.network;
+  if (!network) return null;
+  const fields = [
+    ["ASN 所有者", network.asnName, network.asnType],
+    ["企业", network.companyName, network.companyType],
+  ].map(([label, name, type]) => {
+    const rawType = type?.trim();
+    const typeLabel = networkTypeLabels.get(rawType?.toLowerCase()) || rawType;
+    return [label, [name?.trim(), typeLabel].filter(Boolean).join(" · ")];
+  });
+  if (!fields.some(([, value]) => value)) return null;
+
+  const details = element("details", "network-details");
+  const summary = element("summary", "", "归属详情");
+  summary.setAttribute("aria-label", `归属详情（${node.name}）`);
+  const list = element("dl");
+  for (const [label, value] of fields) {
+    list.append(element("dt", "", label), element("dd", "", value || "未查到"));
+  }
+  details.append(summary, list);
+  return details;
+}
+
 const healthTimeFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium" });
 
 function healthTime(prefix, value) {
@@ -538,13 +568,15 @@ function renderNodeTable() {
     identity.append(element("strong", "node-name", node.name), pill(schemes[node.scheme] || node.scheme, "protocol"));
     const endpoint = element("td", "endpoint", displayServer(node));
     const tags = element("td", "node-tags");
+    const networkDetails = nodeNetworkDetails(node);
     if (tagsOf(node).length) {
       const list = element("div", "tag-list");
       for (const tag of tagsOf(node)) list.append(pill(tag, tag === "待测试" ? "unavailable" : ""));
       tags.append(list);
-    } else {
+    } else if (!networkDetails) {
       tags.append(element("span", "muted", "—"));
     }
+    if (networkDetails) tags.append(networkDetails);
     const clash = element("td", "node-clash");
     clash.append(pill(node.clash ? "可导入" : "会跳过", node.clash ? "supported" : "unavailable"));
     const actions = element("td", "node-actions");

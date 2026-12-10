@@ -237,6 +237,9 @@ func (s *store) saveRegistration(ctx context.Context, digest, externalID string,
 		if _, err := tx.ExecContext(ctx, "DELETE FROM node_health WHERE node_id=?", id); err != nil {
 			return 0, false, err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM node_networks WHERE node_id=?", id); err != nil {
+			return 0, false, err
+		}
 	} else if tags != nil && *tags != oldTags {
 		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET tags=? WHERE id=?", *tags, id); err != nil {
 			return 0, false, err

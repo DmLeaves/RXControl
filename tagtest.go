@@ -8,11 +8,9 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/DmLeaves/RXControl/internal/node"
 )
@@ -187,7 +185,7 @@ func (a *app) testNodeTags(ctx context.Context, id int64, results map[netip.Addr
 		var found bool
 		result, found = results[address]
 		if !found && !*rateLimited {
-			lookupCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+			lookupCtx, stop := context.WithTimeout(ctx, 9*time.Second)
 			geo, lookupErr := a.tagTester.lookup(lookupCtx, address)
 			stop()
 			result = geoLookupResult{data: geo, ok: lookupErr == nil}
@@ -196,7 +194,7 @@ func (a *app) testNodeTags(ctx context.Context, id int64, results map[netip.Addr
 		}
 		complete = result.ok
 	}
-	changed, err := a.store.applyTestTags(ctx, id, uri, networkTags(profile, address, result.data), complete)
+	changed, err := a.store.applyTestTags(ctx, id, uri, networkTags(profile, result.data), result.data, complete)
 	if err != nil || !changed {
 		return nodeTagTestOutcome{}, err
 	}
@@ -212,53 +210,56 @@ func (a *app) testNodeTags(ctx context.Context, id int64, results map[netip.Addr
 	return outcome, nil
 }
 
-func networkTags(profile node.Profile, address netip.Addr, geo nodeGeo) []string {
-	tags := make([]string, 0, 16)
-	appendTag := func(prefix, value string) {
-		value = strings.Join(strings.FieldsFunc(value, func(r rune) bool {
-			return unicode.IsSpace(r) || unicode.IsControl(r)
-		}), " ")
-		if value == "" {
-			return
-		}
-		label := []rune(prefix + value)
-		if len(label) > 48 {
-			label = label[:48]
-		}
-		tags = append(tags, strings.TrimSpace(string(label)))
+func normalizeCountryCode(value string) string {
+	code := strings.ToUpper(strings.TrimSpace(value))
+	if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+		return ""
 	}
-	appendTag("国家或地区:", geo.Country)
-	appendTag("地区代码:", geo.CountryCode)
-	appendTag("州省:", geo.Region)
-	appendTag("城市:", geo.City)
-	appendTag("时区:", geo.Timezone)
-	appendTag("ISP:", geo.ISP)
-	appendTag("ASN:", geo.ASN)
-	if !strings.EqualFold(strings.TrimSpace(geo.Organization), strings.TrimSpace(geo.ISP)) {
-		appendTag("组织:", geo.Organization)
+	return code
+}
+
+func normalizeISPType(value string) string {
+	switch kind := strings.ToLower(strings.TrimSpace(value)); kind {
+	case "hosting", "idc", "datacenter", "data center":
+		return "hosting"
+	case "campus":
+		return "education"
+	case "isp", "business", "education", "government", "banking", "other":
+		return kind
+	default:
+		return ""
 	}
-	if geo.Datacenter {
-		tags = append(tags, "数据中心")
-	}
-	if geo.Mobile {
-		tags = append(tags, "移动网络")
-	}
-	if address.IsValid() {
-		appendTag("IP:", address.String())
-		if address.Is4() {
-			tags = append(tags, "IPv4")
-		} else {
-			tags = append(tags, "IPv6")
-		}
-	}
-	if _, err := netip.ParseAddr(profile.Server); err != nil {
-		appendTag("域名:", profile.Server)
-	}
-	name := map[string]string{
+}
+
+func nodeProtocolTag(scheme string) string {
+	return map[string]string{
 		"hysteria2": "Hysteria2", "anytls": "AnyTLS", "tuic": "TUIC",
 		"vless": "VLESS", "vmess": "VMess", "trojan": "Trojan", "ss": "Shadowsocks",
-	}[profile.Scheme]
-	appendTag("协议:", name)
-	appendTag("端口:", strconv.Itoa(profile.Port))
+	}[scheme]
+}
+
+func networkTags(profile node.Profile, geo nodeGeo) []string {
+	tags := make([]string, 0, 4)
+	if country := normalizeCountryCode(geo.CountryCode); country != "" {
+		tags = append(tags, country)
+	}
+	asn, company := normalizeISPType(geo.ASNType), normalizeISPType(geo.CompanyType)
+	if asn != "" && company != "" {
+		switch {
+		case asn == "isp" && company == "isp":
+			tags = append(tags, "双ISP")
+		case asn == "isp" || company == "isp":
+			tags = append(tags, "单ISP")
+		}
+		switch {
+		case asn == "hosting" && company == "hosting":
+			tags = append(tags, "双IDC")
+		case asn == "hosting" || company == "hosting":
+			tags = append(tags, "单IDC")
+		}
+	}
+	if protocol := nodeProtocolTag(profile.Scheme); protocol != "" {
+		tags = append(tags, protocol)
+	}
 	return tags
 }
