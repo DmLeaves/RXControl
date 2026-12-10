@@ -18,6 +18,7 @@ const backupDialog = byId("backup-dialog");
 const backupForm = byId("backup-form");
 const subscriptionForm = byId("subscription-form");
 const deploymentForm = byId("deployment-form");
+const randomDeploymentSNI = byId("random-deployment-sni");
 const state = {
   nodes: [],
   subscriptions: [],
@@ -44,6 +45,17 @@ const deploymentSNIDefaults = {
   hysteria2: "留空使用 tls", vless: "留空使用 www.microsoft.com",
   anytls: "留空根据证书选择", tuic: "留空根据证书选择",
 };
+const realitySNICandidates = [
+  "dl-cdn.alpinelinux.org", "deb.debian.org", "download.opensuse.org", "cdn.openbsd.org",
+  "fastly.linuxmint.io", "repo.almalinux.org", "mirror.pkgbuild.com", "mirrors.kernel.org",
+  "crates.io", "index.crates.io", "static.rust-lang.org", "nodejs.org", "registry.npmjs.org",
+  "pypi.org", "files.pythonhosted.org", "rubygems.org", "www.cpan.org", "go.dev",
+  "proxy.golang.org", "repo.maven.apache.org", "api.nuget.org", "repo.packagist.org",
+  "cran.r-project.org", "docs.rs", "julialang-s3.julialang.org", "download.racket-lang.org",
+  "addons.mozilla.org", "formulae.brew.sh", "dlcdn.apache.org", "download.docker.com",
+  "packages.microsoft.com", "packages.gitlab.com", "registry.terraform.io", "releases.hashicorp.com",
+  "packages.adoptium.net",
+];
 let editedNode;
 let editedSubscription;
 let pendingConfirmation;
@@ -320,10 +332,14 @@ function clearDeploymentResult() {
 
 function renderDeploymentFields() {
   byId("deployment-controls").disabled = deploymentBusy || !nodeSettings?.registrationURL;
-  const protocol = deploymentForm.elements.protocol.value;
-  deploymentForm.elements.sni.placeholder = deploymentSNIDefaults[protocol];
+  const { protocol, sni } = deploymentForm.elements;
+  const isReality = protocol.value === "vless";
+  randomDeploymentSNI.hidden = !isReality;
+  if (!isReality && sni.value === sni.dataset.suggestion) sni.value = "";
+  if (!isReality || sni.value !== sni.dataset.suggestion) delete sni.dataset.suggestion;
+  sni.placeholder = deploymentSNIDefaults[protocol.value];
   const certificates = byId("deployment-certificates");
-  certificates.hidden = certificates.disabled = !["anytls", "tuic"].includes(protocol);
+  certificates.hidden = certificates.disabled = !["anytls", "tuic"].includes(protocol.value);
 }
 
 function bashArgument(value) {
@@ -1122,6 +1138,14 @@ byId("revoke-registration-token").addEventListener("click", () => {
 });
 byId("copy-registration-token").addEventListener("click", () => copy(byId("registration-token").value, "登记令牌已复制"));
 byId("copy-registration-url").addEventListener("click", () => copy(byId("registration-url").value, "登记地址已复制"));
+randomDeploymentSNI.addEventListener("click", () => {
+  const { sni } = deploymentForm.elements;
+  const current = sni.value.trim().toLowerCase();
+  const choices = realitySNICandidates.filter(domain => domain !== current);
+  const domain = choices[Math.floor(Math.random() * choices.length)];
+  sni.value = sni.dataset.suggestion = domain;
+  sni.dispatchEvent(new Event("input", { bubbles: true }));
+});
 deploymentForm.addEventListener("input", () => {
   clearDeploymentResult();
   renderDeploymentFields();

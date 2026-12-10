@@ -218,6 +218,8 @@ tbody tr.selected td { background: #202f2a; }
 .deployment-fields input { max-width: none; }
 .deployment-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 12px; }
 .deployment-grid .field { min-width: 0; }
+.deployment-sni-row { display: flex; gap: 6px; }
+.deployment-sni-row input { flex: 1; min-width: 0; }
 .deployment-fields summary { width: fit-content; cursor: pointer; color: var(--accent); }
 .deployment-details { margin-top: 10px; }
 .deployment-legend { font-weight: 600; margin-bottom: 6px; }

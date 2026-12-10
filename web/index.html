@@ -185,7 +185,13 @@ Content-Type: application/json
                 <div class="deployment-grid">
                   <label class="field">协议<select name="protocol"><option value="hysteria2">Hysteria2</option><option value="vless">VLESS + REALITY（原生 TCP + Vision）</option><option value="anytls">AnyTLS</option><option value="tuic">TUIC</option></select></label>
                   <label class="field">启动方式<select name="start"><option value="auto">自动选择</option><option value="systemd">systemd</option><option value="openrc">OpenRC</option><option value="background">后台运行</option></select></label>
-                  <label class="field">SNI（可选）<input name="sni" maxlength="253" placeholder="留空使用 tls" spellcheck="false"></label>
+                  <div class="field">
+                    <label for="deployment-sni">SNI（可选）</label>
+                    <div class="deployment-sni-row">
+                      <input id="deployment-sni" name="sni" maxlength="253" placeholder="留空使用 tls" spellcheck="false">
+                      <button id="random-deployment-sni" class="button outlined" type="button" aria-label="随机填入 VLESS SNI" aria-controls="deployment-sni" hidden>随机</button>
+                    </div>
+                  </div>
                 </div>
                 <fieldset id="deployment-certificates" class="form-grid settings-fields deployment-fields" hidden disabled>
                   <legend class="deployment-legend">TLS 证书</legend>
