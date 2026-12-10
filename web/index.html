@@ -257,11 +257,50 @@ Content-Type: application/json
 
   <dialog id="batch-rename-dialog" class="wide-dialog" aria-labelledby="batch-rename-title">
     <form id="batch-rename-form" class="form-grid">
-      <div class="dialog-heading"><h2 id="batch-rename-title">按标签批量命名</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <div class="dialog-heading"><h2 id="batch-rename-title">批量命名</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <fieldset id="batch-rename-controls" class="rename-controls" aria-label="命名规则">
+        <label class="field">预设
+          <select name="preset">
+            <option value="region-protocol">地区-协议-编号</option>
+            <option value="region-network-protocol">地区-线路-协议-编号</option>
+            <option value="protocol-region">协议-地区-编号</option>
+            <option value="tags">全部标签-编号</option>
+            <option value="custom">自定义</option>
+          </select>
+        </label>
+        <details id="batch-rename-custom" class="rename-custom">
+          <summary>自定义规则</summary>
+          <div class="rename-custom-fields">
+            <div>
+              <p id="batch-rename-fields-label">字段顺序</p>
+              <ol id="batch-rename-fields" class="rename-fields" aria-labelledby="batch-rename-fields-label"></ol>
+              <select id="batch-rename-field-add" aria-label="添加字段"></select>
+              <small>线路使用节点的 ISP / IDC 分类。</small>
+            </div>
+            <div class="rename-options">
+              <label class="field">前缀<input name="prefix" type="text" maxlength="48" autocomplete="off" placeholder="选填"></label>
+              <label class="field">分隔符
+                <select name="separator">
+                  <option value="-">连字符（-）</option>
+                  <option value="_">下划线（_）</option>
+                  <option value=" ">空格</option>
+                  <option value="">无分隔符</option>
+                </select>
+              </label>
+            </div>
+            <label class="rename-numbered"><input name="numbered" type="checkbox" aria-describedby="batch-rename-numbered-note" checked>添加编号</label>
+            <small id="batch-rename-numbered-note">重名时会追加编号。</small>
+          </div>
+        </details>
+      </fieldset>
       <p id="batch-rename-summary" class="muted" role="status"></p>
       <ul id="batch-rename-preview" class="rename-preview" aria-label="名称预览" hidden></ul>
       <p class="feedback" data-error role="alert" hidden></p>
-      <div class="dialog-actions"><button class="button" type="button" data-close>取消</button><button id="batch-rename-apply" class="button primary" type="submit" hidden>应用命名</button></div>
+      <div class="dialog-actions rename-actions">
+        <button class="button" type="button" data-close>取消</button>
+        <button id="batch-rename-refresh" class="button outlined" type="button">生成预览</button>
+        <button id="batch-rename-apply" class="button primary" type="submit" disabled>应用命名</button>
+      </div>
     </form>
   </dialog>
 

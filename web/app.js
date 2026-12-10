@@ -6,6 +6,11 @@ const loginView = byId("login-view");
 const importDialog = byId("import-dialog");
 const batchRenameDialog = byId("batch-rename-dialog");
 const batchRenameForm = byId("batch-rename-form");
+const batchRenameControls = byId("batch-rename-controls");
+const batchRenameSummary = byId("batch-rename-summary");
+const batchRenamePreview = byId("batch-rename-preview");
+const batchRenameRefresh = byId("batch-rename-refresh");
+const batchRenameApply = byId("batch-rename-apply");
 const nodeDialog = byId("node-dialog");
 const subscriptionDialog = byId("subscription-dialog");
 const confirmation = byId("confirm-dialog");
@@ -24,6 +29,16 @@ const schemes = {
   vless: "VLESS", vmess: "VMess", trojan: "Trojan", ss: "Shadowsocks",
   hysteria2: "Hysteria2", tuic: "TUIC", anytls: "AnyTLS",
 };
+const renamePresets = {
+  "region-protocol": ["region", "protocol"],
+  "region-network-protocol": ["region", "network", "protocol"],
+  "protocol-region": ["protocol", "region"],
+  tags: ["tags"],
+};
+const renameFieldLabels = new Map([
+  ["region", "地区"], ["network", "线路"], ["protocol", "协议"],
+  ["manual", "手动标签"], ["tags", "全部标签"],
+]);
 const installerURL = "https://raw.githubusercontent.com/DmLeaves/Rx-ui/main/install-core.sh";
 const deploymentSNIDefaults = {
   hysteria2: "留空使用 tls", vless: "留空使用 www.microsoft.com",
@@ -32,7 +47,7 @@ const deploymentSNIDefaults = {
 let editedNode;
 let editedSubscription;
 let pendingConfirmation;
-let pendingRename;
+let activeBatchRename;
 let toastTimer;
 let fingerprint;
 let enrollmentKey;
@@ -169,6 +184,7 @@ function showLogin(message = "", enrollmentRequired = false, locked = false) {
   editedNode = undefined;
   editedSubscription = undefined;
   pendingConfirmation = undefined;
+  resetBatchRename();
   stopTestTagsWatch();
   testTagsJob = undefined;
   feedback(byId("test-tags-error"));
@@ -739,6 +755,124 @@ async function runDialogAction(form, run) {
   }
 }
 
+function clearBatchRenamePreview(message = "") {
+  if (activeBatchRename) activeBatchRename.preview = undefined;
+  batchRenamePreview.replaceChildren();
+  batchRenamePreview.hidden = true;
+  batchRenameApply.disabled = true;
+  batchRenameSummary.textContent = message;
+}
+
+function resetBatchRename() {
+  activeBatchRename = undefined;
+  batchRenameForm.reset();
+  batchRenameControls.disabled = false;
+  batchRenameRefresh.disabled = true;
+  byId("batch-rename-custom").open = false;
+  byId("batch-rename-fields").replaceChildren();
+  byId("batch-rename-field-add").replaceChildren();
+  feedback(batchRenameForm.querySelector("[data-error]"));
+  clearBatchRenamePreview();
+}
+
+function invalidateBatchRename() {
+  const hasFields = !!activeBatchRename.fields.length;
+  batchRenameRefresh.disabled = !hasFields;
+  feedback(batchRenameForm.querySelector("[data-error]"));
+  clearBatchRenamePreview(hasFields ? "规则已修改，请重新预览。" : "请添加至少一个字段。");
+}
+
+function renderBatchRenameFields(focusField, preferredAction) {
+  const { fields } = activeBatchRename;
+  let nextFocus;
+  const list = document.createDocumentFragment();
+  fields.forEach((field, index) => {
+    const label = renameFieldLabels.get(field);
+    const item = element("li");
+    const row = element("div", "rename-field-row");
+    row.append(element("span", "", label));
+    const controls = [
+      { action: "上移", icon: "↑", offset: -1, disabled: index === 0 },
+      { action: "下移", icon: "↓", offset: 1, disabled: index === fields.length - 1 },
+      { action: "移除", icon: "×", offset: 0, disabled: false },
+    ].map(({ action, icon, offset, disabled }) => {
+      const control = element("button", "button compact", icon);
+      control.type = "button";
+      control.disabled = disabled;
+      control.dataset.field = field;
+      control.dataset.offset = offset;
+      control.setAttribute("aria-label", `${action}${label}`);
+      row.append(control);
+      return control;
+    });
+    if (field === focusField) {
+      nextFocus = controls.find(control => !control.disabled && Number(control.dataset.offset) === preferredAction) ||
+        controls.find(control => !control.disabled);
+    }
+    item.append(row);
+    list.append(item);
+  });
+  byId("batch-rename-fields").replaceChildren(list);
+
+  const addField = byId("batch-rename-field-add");
+  const remaining = [...renameFieldLabels].filter(([field]) => !fields.includes(field));
+  addField.disabled = !remaining.length;
+  addField.replaceChildren(new Option(remaining.length ? "添加字段" : "已添加全部字段", ""),
+    ...remaining.map(([field, label]) => new Option(label, field)));
+  nextFocus?.focus();
+}
+
+async function runBatchRenameRequest(session, run) {
+  if (activeBatchRename !== session || !batchRenameDialog.open || batchRenameControls.disabled) return;
+  batchRenameControls.disabled = true;
+  batchRenameRefresh.disabled = true;
+  try {
+    await runDialogAction(batchRenameForm, run);
+  } finally {
+    if (activeBatchRename === session) {
+      batchRenameControls.disabled = false;
+      batchRenameRefresh.disabled = !session.fields.length;
+      batchRenameApply.disabled = !session.preview;
+    }
+  }
+}
+
+async function previewBatchRename() {
+  const session = activeBatchRename;
+  if (!session?.fields.length || batchRenameControls.disabled) return;
+  const { prefix, separator, numbered } = batchRenameForm.elements;
+  const payload = {
+    nodeIds: session.nodeIds,
+    rule: { fields: [...session.fields], prefix: prefix.value.trim(), separator: separator.value, numbered: numbered.checked },
+  };
+  clearBatchRenamePreview("正在生成名称预览…");
+  await runBatchRenameRequest(session, async () => {
+    try {
+      const plan = await request("/nodes/batch-rename", "POST", payload);
+      if (activeBatchRename !== session || !batchRenameDialog.open) return;
+      const info = [`已选 ${payload.nodeIds.length} 个`, `将改名 ${plan.changes.length} 个`];
+      if (plan.skipped) info.push(`跳过 ${plan.skipped} 个无可用字段的节点`);
+      batchRenameSummary.textContent = info.join(" · ");
+      if (!plan.changes.length) return;
+      if (!plan.revision) throw new Error("预览缺少校验信息，请重新生成。");
+      const entries = document.createDocumentFragment();
+      for (const change of plan.changes) {
+        const entry = element("li");
+        const arrow = element("span", "muted", "→");
+        arrow.setAttribute("aria-hidden", "true");
+        entry.append(element("span", "muted", change.from), arrow, element("strong", "", change.to));
+        entries.append(entry);
+      }
+      batchRenamePreview.replaceChildren(entries);
+      batchRenamePreview.hidden = false;
+      session.preview = { ...payload, revision: plan.revision };
+    } catch (error) {
+      if (activeBatchRename === session && batchRenameDialog.open) batchRenameSummary.textContent = "请重新生成预览。";
+      throw error;
+    }
+  });
+}
+
 function openImport() {
   const form = byId("import-form");
   form.reset();
@@ -1085,47 +1219,76 @@ byId("subscription-empty-action").addEventListener("click", () => openSubscripti
 byId("import-button").addEventListener("click", openImport);
 byId("batch-rename-button").addEventListener("click", () => {
   const nodeIds = [...state.selected];
-  const summary = byId("batch-rename-summary");
-  const preview = byId("batch-rename-preview");
-  const apply = byId("batch-rename-apply");
-  pendingRename = undefined;
-  summary.textContent = "正在生成名称预览…";
-  preview.replaceChildren();
-  preview.hidden = true;
-  apply.hidden = true;
+  if (!nodeIds.length) return;
+  resetBatchRename();
+  activeBatchRename = { nodeIds, fields: [...renamePresets["region-protocol"]] };
+  renderBatchRenameFields();
   batchRenameDialog.showModal();
-  runDialogAction(batchRenameForm, async () => {
-    const plan = await request("/nodes/batch-rename", "POST", { nodeIds });
-    const info = [`已选 ${nodeIds.length} 个`, `将改名 ${plan.changes.length} 个`];
-    if (plan.skipped) info.push(`跳过 ${plan.skipped} 个无标签节点`);
-    summary.textContent = info.join(" · ");
-    if (!plan.changes.length) return;
-    const entries = document.createDocumentFragment();
-    for (const change of plan.changes) {
-      const entry = element("li");
-      const arrow = element("span", "muted", "→");
-      arrow.setAttribute("aria-hidden", "true");
-      entry.append(element("span", "muted", change.from), arrow, element("strong", "", change.to));
-      entries.append(entry);
-    }
-    preview.replaceChildren(entries);
-    preview.hidden = false;
-    apply.hidden = false;
-    pendingRename = { nodeIds, revision: plan.revision };
-  });
+  previewBatchRename();
 });
 batchRenameDialog.addEventListener("close", () => {
-  pendingRename = undefined;
-  byId("batch-rename-preview").replaceChildren();
+  if (!batchRenameDialog.open) resetBatchRename();
 });
+batchRenameForm.elements.preset.addEventListener("change", ({ target }) => {
+  if (!activeBatchRename || batchRenameControls.disabled) return;
+  if (target.value === "custom") {
+    byId("batch-rename-custom").open = true;
+    return;
+  }
+  activeBatchRename.fields = [...renamePresets[target.value]];
+  const { prefix, separator, numbered } = batchRenameForm.elements;
+  prefix.value = "";
+  separator.value = "-";
+  numbered.checked = true;
+  renderBatchRenameFields();
+  invalidateBatchRename();
+});
+batchRenameForm.addEventListener("input", ({ target }) => {
+  if (!activeBatchRename || batchRenameControls.disabled || !["prefix", "separator", "numbered"].includes(target.name)) return;
+  batchRenameForm.elements.preset.value = "custom";
+  invalidateBatchRename();
+});
+byId("batch-rename-field-add").addEventListener("change", ({ target }) => {
+  if (!target.value || !activeBatchRename || batchRenameControls.disabled) return;
+  const field = target.value;
+  activeBatchRename.fields.push(field);
+  batchRenameForm.elements.preset.value = "custom";
+  const addedAll = activeBatchRename.fields.length === renameFieldLabels.size;
+  renderBatchRenameFields(addedAll ? field : undefined, -1);
+  invalidateBatchRename();
+});
+byId("batch-rename-fields").addEventListener("click", ({ target }) => {
+  const control = target.closest("button[data-field]");
+  if (!control || !activeBatchRename || batchRenameControls.disabled) return;
+  const { fields } = activeBatchRename;
+  const index = fields.indexOf(control.dataset.field);
+  const offset = Number(control.dataset.offset);
+  const [field] = fields.splice(index, 1);
+  if (offset) fields.splice(index + offset, 0, field);
+  const focusField = offset ? field : fields[index] || fields[index - 1];
+  batchRenameForm.elements.preset.value = "custom";
+  renderBatchRenameFields(focusField, offset);
+  if (!focusField) byId("batch-rename-field-add").focus();
+  invalidateBatchRename();
+});
+batchRenameRefresh.addEventListener("click", previewBatchRename);
 batchRenameForm.addEventListener("submit", event => {
   event.preventDefault();
-  if (!pendingRename) return;
-  runDialogAction(batchRenameForm, async () => {
-    const plan = await request("/nodes/batch-rename", "POST", pendingRename);
-    batchRenameDialog.close();
-    notify(`已批量命名 ${plan.changes.length} 个节点`);
-    await reload();
+  const session = activeBatchRename;
+  const payload = session?.preview;
+  if (!payload || batchRenameControls.disabled) return;
+  clearBatchRenamePreview("正在应用命名…");
+  runBatchRenameRequest(session, async () => {
+    try {
+      const plan = await request("/nodes/batch-rename", "POST", payload);
+      if (activeBatchRename !== session || !batchRenameDialog.open) return;
+      batchRenameDialog.close();
+      notify(`已批量命名 ${plan.changes.length} 个节点`);
+      reload();
+    } catch (error) {
+      if (activeBatchRename === session && batchRenameDialog.open) batchRenameSummary.textContent = "请重新预览后重试。";
+      throw error;
+    }
   });
 });
 byId("node-empty-action").addEventListener("click", () => {

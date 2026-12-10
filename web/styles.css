@@ -255,6 +255,15 @@ dialog::backdrop { background: #050b0cbd; }
 .picker-label, .picker-option small { overflow-wrap: anywhere; min-width: 0; }
 .picker-option small { margin-left: auto; text-align: right; }
 .tag-picker { display: flex; flex-wrap: wrap; gap: 4px; }
+.rename-controls { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.rename-custom summary { width: fit-content; padding-block: 3px; color: var(--accent); cursor: pointer; }
+.rename-custom-fields { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.rename-fields { display: grid; gap: 4px; margin: 4px 0 8px; padding-inline-start: 25px; }
+.rename-field-row, .rename-numbered { display: flex; align-items: center; gap: 8px; }
+.rename-field-row > span { flex: 1; }
+.rename-field-row .button { min-width: 30px; }
+.rename-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.rename-actions { flex-wrap: wrap; }
 .rename-preview { list-style: none; padding: 0 10px; margin: 0; max-height: 240px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
 .rename-preview li { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; padding: 8px 0; overflow-wrap: anywhere; }
 .rename-preview li + li { border-top: 1px solid var(--line); }
