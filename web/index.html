@@ -32,6 +32,10 @@
         <label class="field">认证器验证码<input id="enrollment-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 位验证码" required></label>
         <div class="dialog-actions"><button id="enrollment-back" type="button" class="button" data-close>返回</button><button type="submit" class="button primary">绑定并登录</button></div>
       </form>
+      <section id="login-locked" class="form-grid" aria-label="登录已锁定" hidden>
+        <p class="muted">在服务器终端执行 <code>./manage.sh unlock</code> 后重新检查状态。</p>
+        <button id="check-login-state" type="button" class="button outlined">重新检查状态</button>
+      </section>
       <p class="feedback login-feedback" id="login-error" role="alert" hidden></p>
     </section>
   </main>

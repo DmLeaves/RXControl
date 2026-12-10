@@ -88,6 +88,10 @@ func openStore(path string) (*store, error) {
 			enrollment_key TEXT NOT NULL, fingerprint TEXT NOT NULL DEFAULT '',
 			last_step INTEGER NOT NULL DEFAULT -1
 		);
+		CREATE TABLE IF NOT EXISTS login_guard (
+			id INTEGER PRIMARY KEY CHECK(id=1), failures INTEGER NOT NULL DEFAULT 0
+		);
+		INSERT OR IGNORE INTO login_guard(id) VALUES(1);
 	`)
 	if err != nil {
 		db.Close()

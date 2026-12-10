@@ -101,6 +101,9 @@ async function request(path, method = "GET", payload) {
     throw new Error("暂时无法连接后台，请稍后重试。");
   }
   const data = await response.json().catch(() => null);
+  if (response.status === 423 && ["/login", "/enroll", "/enroll/prepare"].includes(path)) {
+    showLogin(data?.error, false, true);
+  }
   if (response.status === 401 && !["/login", "/session", "/enroll", "/enroll/prepare"].includes(path)) {
     showLogin("登录已过期，请重新登录。");
   }
@@ -128,7 +131,7 @@ function showEnrollmentKey() {
   byId("enrollment-key").focus();
 }
 
-function showLogin(message = "", enrollmentRequired = false) {
+function showLogin(message = "", enrollmentRequired = false, locked = false) {
   state.generation += 1;
   state.nodes = [];
   state.subscriptions = [];
@@ -149,13 +152,14 @@ function showLogin(message = "", enrollmentRequired = false) {
   workspace.hidden = true;
   loginView.hidden = false;
   clearEnrollment();
-  byId("login-form").hidden = !fingerprint || enrollmentRequired;
+  byId("login-form").hidden = !fingerprint || enrollmentRequired || locked;
   byId("enrollment-code-form").hidden = true;
-  byId("enrollment-key-form").hidden = !enrollmentRequired;
-  byId("login-title").textContent = enrollmentRequired ? "绑定认证器" : "登录管理后台";
+  byId("enrollment-key-form").hidden = !enrollmentRequired || locked;
+  byId("login-locked").hidden = !locked;
+  byId("login-title").textContent = locked ? "登录已锁定" : enrollmentRequired ? "绑定认证器" : "登录管理后台";
   feedback(byId("login-error"), message);
   feedback(byId("toast"));
-  byId(enrollmentRequired ? "enrollment-key" : "login-code").focus();
+  byId(locked ? "check-login-state" : enrollmentRequired ? "enrollment-key" : "login-code").focus();
 }
 
 function currentPage() {
@@ -576,6 +580,18 @@ byId("enrollment-code-form").addEventListener("submit", event => {
 });
 
 byId("enrollment-back").addEventListener("click", showEnrollmentKey);
+byId("check-login-state").addEventListener("click", async event => {
+  const control = event.currentTarget;
+  control.disabled = true;
+  try {
+    await readSession();
+  } catch (error) {
+    feedback(byId("login-error"), error.message);
+  } finally {
+    control.disabled = false;
+    if (!byId("login-locked").hidden) control.focus();
+  }
+});
 
 byId("logout-button").addEventListener("click", async event => {
   const control = event.currentTarget;
@@ -679,12 +695,16 @@ byId("confirm-form").addEventListener("submit", event => {
   });
 });
 
+async function readSession() {
+  const session = await request("/session");
+  if (session?.authenticated) await showWorkspace();
+  else showLogin("", session?.enrollmentRequired, session?.locked);
+}
+
 async function start() {
   try {
     fingerprint = await deviceFingerprint();
-    const session = await request("/session");
-    if (session?.authenticated) await showWorkspace();
-    else showLogin("", session?.enrollmentRequired);
+    await readSession();
   } catch (error) {
     showLogin(error.message);
   }

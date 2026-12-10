@@ -57,18 +57,39 @@ func run() error {
 }
 
 func authCommand(s *store, args []string) error {
-	if len(args) != 1 || (args[0] != "setup-code" && args[0] != "reset-auth") {
-		return errors.New("用法：rxcontrol [setup-code | reset-auth]")
+	if len(args) != 1 {
+		return errors.New("用法：rxcontrol [setup-code | auth-status | unlock-auth | reset-auth]")
 	}
 	ctx := context.Background()
-	if args[0] == "reset-auth" {
+	switch args[0] {
+	case "setup-code", "auth-status":
+	case "reset-auth":
 		if err := s.resetAuth(ctx); err != nil {
 			return err
 		}
+	case "unlock-auth":
+		if err := s.unlockAuth(ctx); err != nil {
+			return err
+		}
+		fmt.Println("登录入口已解锁")
+		return nil
+	default:
+		return errors.New("用法：rxcontrol [setup-code | auth-status | unlock-auth | reset-auth]")
 	}
 	state, err := s.authState(ctx)
 	if err != nil {
 		return err
+	}
+	if args[0] == "auth-status" {
+		binding, login := "未绑定", "可登录"
+		if state.Fingerprint != "" {
+			binding = "已绑定"
+		}
+		if state.locked() {
+			login = "已锁定"
+		}
+		fmt.Printf("浏览器 %s\n登录入口 %s\n连续错误 %d/%d\n", binding, login, state.Failures, maxAuthFailures)
+		return nil
 	}
 	if state.EnrollmentKey == "" {
 		return errors.New("管理员浏览器已绑定，需要重新绑定时运行 rxcontrol reset-auth")

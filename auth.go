@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/skip2/go-qrcode"
@@ -28,13 +27,18 @@ const (
 	fingerprintHeader = "X-RXControl-Fingerprint"
 	sessionCookie     = "rxcontrol_session"
 	sessionTTL        = 12 * time.Hour
+	maxAuthFailures   = 10
+	lockedMessage     = "登录入口已封锁，请在服务器运行 ./manage.sh unlock 手动解锁"
 )
 
 type authState struct {
 	Secret        string
 	EnrollmentKey string
 	Fingerprint   string
+	Failures      int
 }
+
+func (s authState) locked() bool { return s.Failures >= maxAuthFailures }
 
 func initialAuth() (secret, key string, err error) {
 	var raw [20]byte
@@ -59,27 +63,72 @@ func (s *store) resetAuth(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return oneRow(s.db.ExecContext(ctx, `UPDATE administrator
-		SET secret=?,enrollment_key=?,fingerprint='',last_step=-1 WHERE id=1`, secret, key))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := oneRow(tx.ExecContext(ctx, `UPDATE administrator
+		SET secret=?,enrollment_key=?,fingerprint='',last_step=-1 WHERE id=1`, secret, key)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE login_guard SET failures=0 WHERE id=1"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *store) unlockAuth(ctx context.Context) error {
+	return oneRow(s.db.ExecContext(ctx, "UPDATE login_guard SET failures=0 WHERE id=1"))
 }
 
 func (s *store) authState(ctx context.Context) (authState, error) {
 	var state authState
-	err := s.db.QueryRowContext(ctx, "SELECT secret,enrollment_key,fingerprint FROM administrator WHERE id=1").
-		Scan(&state.Secret, &state.EnrollmentKey, &state.Fingerprint)
+	err := s.db.QueryRowContext(ctx, `SELECT a.secret,a.enrollment_key,a.fingerprint,g.failures
+		FROM administrator a JOIN login_guard g ON g.id=a.id WHERE a.id=1`).
+		Scan(&state.Secret, &state.EnrollmentKey, &state.Fingerprint, &state.Failures)
 	return state, err
+}
+
+func (s *store) failOTP(ctx context.Context, state authState) (int, error) {
+	var failures int
+	err := s.db.QueryRowContext(ctx, `UPDATE login_guard SET failures=min(failures+1,?)
+		WHERE id=1 AND EXISTS (SELECT 1 FROM administrator
+			WHERE id=1 AND secret=? AND enrollment_key=? AND fingerprint=?)
+		RETURNING failures`, maxAuthFailures, state.Secret, state.EnrollmentKey, state.Fingerprint).Scan(&failures)
+	return failures, err
 }
 
 // Consuming the timestep in SQL makes concurrent verification and auth reset atomic.
 func (s *store) consumeOTP(ctx context.Context, state authState, fingerprint string, step int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var failures int
+	if err := tx.QueryRowContext(ctx, "SELECT failures FROM login_guard WHERE id=1").Scan(&failures); err != nil {
+		return err
+	}
+	if failures >= maxAuthFailures {
+		return sql.ErrNoRows
+	}
 	if state.EnrollmentKey != "" {
-		return oneRow(s.db.ExecContext(ctx, `UPDATE administrator
+		err = oneRow(tx.ExecContext(ctx, `UPDATE administrator
 			SET fingerprint=?,enrollment_key='',last_step=? WHERE id=1 AND secret=? AND enrollment_key=?`,
 			fingerprint, step, state.Secret, state.EnrollmentKey))
+	} else {
+		err = oneRow(tx.ExecContext(ctx, `UPDATE administrator SET last_step=?
+			WHERE id=1 AND secret=? AND fingerprint=? AND last_step<?`,
+			step, state.Secret, fingerprint, step))
 	}
-	return oneRow(s.db.ExecContext(ctx, `UPDATE administrator SET last_step=?
-		WHERE id=1 AND secret=? AND fingerprint=? AND last_step<?`,
-		step, state.Secret, fingerprint, step))
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE login_guard SET failures=0 WHERE id=1"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func browserFingerprint(r *http.Request) string {
@@ -123,25 +172,6 @@ func totpStep(secret, code string, now time.Time) (int64, bool) {
 	return 0, false
 }
 
-type otpLimiter struct {
-	sync.Mutex
-	expires time.Time
-	count   int
-}
-
-func (l *otpLimiter) allow(now time.Time) bool {
-	l.Lock()
-	defer l.Unlock()
-	if !now.Before(l.expires) {
-		l.expires, l.count = now.Add(30*time.Second), 0
-	}
-	if l.count >= 8 {
-		return false
-	}
-	l.count++
-	return true
-}
-
 func (a *app) sessionSignature(claims, fingerprint, secret string) string {
 	h := hmac.New(sha256.New, a.sessionKey)
 	h.Write([]byte(claims + "." + fingerprint + "." + secret))
@@ -180,7 +210,7 @@ func (a *app) sessionStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{
-		"authenticated": a.isAuthenticated(r, state), "enrollmentRequired": state.EnrollmentKey != "",
+		"authenticated": a.isAuthenticated(r, state), "enrollmentRequired": state.EnrollmentKey != "", "locked": state.locked(),
 	})
 }
 
@@ -211,6 +241,10 @@ func (a *app) prepareEnrollment(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
+	if state.locked() {
+		writeError(w, 423, lockedMessage)
+		return
+	}
 	if browserFingerprint(r) == "" || state.EnrollmentKey == "" || !hmac.Equal([]byte(strings.TrimSpace(body.Key)), []byte(state.EnrollmentKey)) {
 		writeError(w, 401, "绑定密钥无效或已使用")
 		return
@@ -220,6 +254,10 @@ func (a *app) prepareEnrollment(w http.ResponseWriter, r *http.Request) {
 	qr, err := qrcode.Encode(otpURL, qrcode.Medium, 224)
 	if err != nil {
 		serverError(w, err)
+		return
+	}
+	if state.locked() {
+		writeError(w, 423, lockedMessage)
 		return
 	}
 	writeJSON(w, 200, map[string]string{
@@ -255,13 +293,18 @@ func (a *app) verifyLogin(w http.ResponseWriter, r *http.Request, enrolling bool
 		return
 	}
 	now := a.now()
-	if !a.attempts.allow(now) {
-		writeError(w, 429, "尝试次数过多，请等待下一轮验证码")
-		return
-	}
 	step, valid := totpStep(state.Secret, strings.TrimSpace(body.Code), now)
 	if !valid {
-		writeError(w, 401, "验证码无效或已过期")
+		failures, err := a.store.failOTP(r.Context(), state)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, 401, "绑定状态已变化，请刷新页面")
+		} else if err != nil {
+			serverError(w, err)
+		} else if failures >= maxAuthFailures {
+			writeError(w, 423, lockedMessage)
+		} else {
+			writeError(w, 401, fmt.Sprintf("验证码无效或已过期，还可尝试 %d 次", maxAuthFailures-failures))
+		}
 		return
 	}
 	nonce, err := randomToken(16)
@@ -270,7 +313,14 @@ func (a *app) verifyLogin(w http.ResponseWriter, r *http.Request, enrolling bool
 		return
 	}
 	if err := a.store.consumeOTP(r.Context(), state, fingerprint, step); errors.Is(err, sql.ErrNoRows) {
-		writeError(w, 401, "验证码已使用，请等待验证器刷新")
+		current, statusErr := a.store.authState(r.Context())
+		if statusErr != nil {
+			serverError(w, statusErr)
+		} else if current.locked() {
+			writeError(w, 423, lockedMessage)
+		} else {
+			writeError(w, 401, "验证码已使用，请等待验证器刷新")
+		}
 		return
 	} else if err != nil {
 		serverError(w, err)

@@ -27,9 +27,15 @@ CGO_ENABLED=0 go build -trimpath -o rxcontrol .
 
 浏览器指纹用于识别已绑定的浏览器，依赖该浏览器保存的设备标识和稳定特征。请使用同一个浏览器配置文件和后台地址登录。换浏览器或清除站点数据后，可在服务器终端重置，再绑定浏览器和验证器。
 
+验证码连续输错 10 次后，登录入口会锁定。已绑定的浏览器或持有效绑定密钥的浏览器会计入错误次数。验证成功会清零计数，重启服务会保留锁定状态。已有会话和订阅继续有效。
+
+在项目根目录运行 `./manage.sh` 可打开管理菜单。也可以直接运行下列命令。
+
 ```bash
-./rxcontrol reset-auth
-./rxcontrol setup-code
+./manage.sh status
+./manage.sh unlock
+./manage.sh setup-code
+./manage.sh reset-auth
 ```
 
 重置时会更新验证器密钥，并注销已绑定的浏览器及其会话。重新绑定后可继续管理已有的节点和订阅。

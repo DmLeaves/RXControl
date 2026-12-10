@@ -35,7 +35,6 @@ type app struct {
 	publicURL  string
 	sessionKey []byte
 	now        func() time.Time
-	attempts   otpLimiter
 }
 
 func newApp(s *store, publicURL string) (*app, error) {

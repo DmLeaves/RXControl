@@ -131,6 +131,60 @@ func TestTOTPReference(t *testing.T) {
 	}
 }
 
+func TestPersistentLoginLock(t *testing.T) {
+	f := startTestApp(t)
+	f.enroll()
+	now := f.app.now().Add(60 * time.Second)
+	f.app.now = func() time.Time { return now }
+	state, err := f.app.store.authState(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(state.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := "000000"
+	for i := 1; ; i++ {
+		if _, match := totpStep(state.Secret, wrong, now); !match {
+			break
+		}
+		wrong = fmt.Sprintf("%06d", i)
+	}
+	wrongPayload := map[string]string{"code": wrong}
+	validPayload := map[string]string{"code": totpCode(key, now.Unix()/30)}
+	unbound := &appTest{T: t, app: f.app, handler: f.handler, fingerprint: strings.Repeat("aa", 32)}
+	for i := 0; i < 10; i++ {
+		unbound.call("POST", "/api/login", wrongPayload, 401, nil)
+	}
+	f.call("POST", "/api/login", wrongPayload, 401, nil)
+	f.call("POST", "/api/login", validPayload, 200, nil)
+	for i := 0; i < 9; i++ {
+		f.call("POST", "/api/login", wrongPayload, 401, nil)
+	}
+	f.call("POST", "/api/login", wrongPayload, 423, nil)
+	f.call("GET", "/api/nodes", nil, 200, nil)
+
+	restarted, err := newApp(f.app.store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(60 * time.Second)
+	restarted.now = func() time.Time { return now }
+	verify := &appTest{T: t, app: restarted, handler: restarted.routes(), fingerprint: f.fingerprint}
+	validPayload["code"] = totpCode(key, now.Unix()/30)
+	verify.call("POST", "/api/login", validPayload, 423, nil)
+	var session map[string]bool
+	verify.call("GET", "/api/session", nil, 200, &session)
+	if !session["locked"] {
+		t.Fatal("login lock must persist across restarts")
+	}
+	if err := restarted.store.unlockAuth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	verify.call("POST", "/api/login", validPayload, 200, nil)
+}
+
 func TestSubscriptionsAndRotation(t *testing.T) {
 	f := startTestApp(t)
 	f.enroll()
