@@ -22,20 +22,36 @@ var ErrProbeUnsupported = errors.New("此节点不支持传输探测")
 // Probe measures a TCP connect or a QUIC/TLS handshake to the node endpoint.
 // It does not authenticate to the proxy or open an application stream.
 func (p Profile) Probe(ctx context.Context) (time.Duration, error) {
+	latency, _, err := p.probe(ctx, false)
+	return latency, err
+}
+
+// ProbeWithAddress runs a transport probe and returns its public endpoint.
+// When the transport fails or is unsupported, it returns the first vetted
+// address for metadata lookup. DNS failures and skipped addresses return no IP.
+func (p Profile) ProbeWithAddress(ctx context.Context) (time.Duration, netip.Addr, error) {
+	return p.probe(ctx, true)
+}
+
+func (p Profile) probe(ctx context.Context, resolveUnsupported bool) (time.Duration, netip.Addr, error) {
 	if p.Port < 1 || p.Port > 65535 || !validServer(p.Server) {
-		return 0, fmt.Errorf("%w：地址或端口无效", ErrProbeUnsupported)
+		return 0, netip.Addr{}, fmt.Errorf("%w：地址或端口无效", ErrProbeUnsupported)
 	}
-	config, err := p.probeTransport()
-	if err != nil {
-		return 0, err
+	config, transportErr := p.probeTransport()
+	if transportErr != nil && !resolveUnsupported {
+		return 0, netip.Addr{}, transportErr
 	}
 	addresses, err := lookupProbeAddresses(ctx, p.Server)
 	if err != nil {
-		return 0, err
+		return 0, netip.Addr{}, err
+	}
+	firstAddress := addresses[0]
+	if transportErr != nil {
+		return 0, firstAddress, transportErr
 	}
 	for i, address := range addresses {
 		if ctx.Err() != nil {
-			return 0, ctx.Err()
+			return 0, firstAddress, ctx.Err()
 		}
 		attempt, cancel := ctx, func() {}
 		// Let other addresses use part of the caller's timeout if one route stalls.
@@ -51,10 +67,10 @@ func (p Profile) Probe(ctx context.Context) (time.Duration, error) {
 		}
 		cancel()
 		if err == nil {
-			return time.Since(started), nil
+			return time.Since(started), address, nil
 		}
 	}
-	return 0, err
+	return 0, firstAddress, err
 }
 
 func (p Profile) probeTransport() (*tls.Config, error) {
@@ -183,7 +199,7 @@ func vetProbeAddresses(addresses []netip.Addr) ([]netip.Addr, error) {
 	seen := make(map[netip.Addr]struct{}, len(addresses))
 	for _, raw := range addresses {
 		address := raw.Unmap()
-		if raw.Zone() != "" || !publicProbeAddress(address) {
+		if !IsPublicProbeAddress(raw) {
 			return nil, fmt.Errorf("%w：地址属于私有或保留网段", ErrProbeUnsupported)
 		}
 		if _, ok := seen[address]; !ok {
@@ -218,7 +234,12 @@ var specialProbeNetworks = []netip.Prefix{
 
 var ipv6GlobalUnicast = netip.MustParsePrefix("2000::/3")
 
-func publicProbeAddress(address netip.Addr) bool {
+// IsPublicProbeAddress reports whether an address may be used as a public probe endpoint.
+func IsPublicProbeAddress(address netip.Addr) bool {
+	if address.Zone() != "" {
+		return false
+	}
+	address = address.Unmap()
 	if !address.IsGlobalUnicast() || address.IsPrivate() ||
 		(address.Is6() && !ipv6GlobalUnicast.Contains(address)) {
 		return false

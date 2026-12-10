@@ -62,7 +62,7 @@ func TestNodeHealthRetentionAndSubscriptionDeletion(t *testing.T) {
 	check := func(status string, minute int) {
 		t.Helper()
 		checkedAt := start.Add(time.Duration(minute) * time.Minute)
-		if err := f.app.store.saveNodeHealth(context.Background(), id, link, status, 23*time.Millisecond, checkedAt); err != nil {
+		if err := f.app.store.saveNodeHealth(context.Background(), id, link, status, 23*time.Millisecond, checkedAt, true); err != nil {
 			t.Fatal(err)
 		}
 	}

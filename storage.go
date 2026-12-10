@@ -72,6 +72,13 @@ func openStore(path string) (*store, error) {
 			server TEXT NOT NULL, port INTEGER NOT NULL, uri TEXT NOT NULL UNIQUE, tags TEXT NOT NULL,
 			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 		);
+		CREATE TABLE IF NOT EXISTS node_auto_tags (
+			node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+			uri_hash TEXT NOT NULL, tags TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			name TEXT PRIMARY KEY
+		);
 		CREATE TABLE IF NOT EXISTS subscriptions (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
 			mode TEXT NOT NULL CHECK(mode IN ('all','selected','tags')), tags TEXT NOT NULL,
@@ -118,7 +125,12 @@ func openStore(path string) (*store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &store{db}, nil
+	s := &store{db}
+	if err := s.migratePendingNodeTags(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 // Store tags as JSON to keep tag ordering and exact display names across exports.
@@ -176,7 +188,7 @@ func (s *store) importNodes(ctx context.Context, items []node.Profile, tags []st
 		return 0, err
 	}
 	defer tx.Rollback()
-	tagsJSON := encodeTags(tags)
+	tagsJSON := initialNodeTags(tags)
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO nodes(name,scheme,server,port,uri,tags) VALUES(?,?,?,?,?,?)
 		ON CONFLICT(uri) DO NOTHING`)
@@ -197,10 +209,6 @@ func (s *store) importNodes(ctx context.Context, items []node.Profile, tags []st
 		added += int(count)
 	}
 	return added, tx.Commit()
-}
-
-func (s *store) editNode(ctx context.Context, id int64, name string, tags []string) error {
-	return oneRow(s.db.ExecContext(ctx, "UPDATE nodes SET name=?,tags=? WHERE id=?", name, encodeTags(tags), id))
 }
 
 func (s *store) deleteNode(ctx context.Context, id int64) error {

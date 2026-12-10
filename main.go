@@ -47,6 +47,7 @@ func run() error {
 		return err
 	}
 	monitorContext, stopMonitor := context.WithCancel(context.Background())
+	app.tagTester.ctx = monitorContext
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)

@@ -122,7 +122,7 @@ func readNodeHealth(ctx context.Context, tx *sql.Tx) (map[int64]*nodeHealth, err
 	return states, rows.Err()
 }
 
-func (s *store) saveNodeHealth(ctx context.Context, id int64, uri, status string, latency time.Duration, now time.Time) error {
+func (s *store) saveNodeHealth(ctx context.Context, id int64, uri, status string, latency time.Duration, now time.Time, scheduled bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -140,16 +140,19 @@ func (s *store) saveNodeHealth(ctx context.Context, id int64, uri, status string
 	if err != nil {
 		return err
 	}
-	if interval == 0 {
+	if scheduled && interval == 0 {
 		return nil
 	}
 	var offlineSince, latencyMS sql.NullInt64
 	switch status {
 	case "offline":
+		if interval == 0 {
+			break
+		}
 		offlineSince = previousOffline
 		if !offlineSince.Valid {
 			offlineSince = sql.NullInt64{Int64: now.Unix(), Valid: true}
-		} else if deleteAfter > 0 && now.Unix()-offlineSince.Int64 >= int64(deleteAfter)*60 {
+		} else if scheduled && deleteAfter > 0 && now.Unix()-offlineSince.Int64 >= int64(deleteAfter)*60 {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM nodes WHERE id=?", id); err != nil {
 				return err
 			}
@@ -249,7 +252,7 @@ func (a *app) checkNodes(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := a.store.saveNodeHealth(ctx, id, uri, status, latency, a.now()); err != nil {
+		if err := a.store.saveNodeHealth(ctx, id, uri, status, latency, a.now(), true); err != nil {
 			return err
 		}
 	}

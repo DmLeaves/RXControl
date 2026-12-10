@@ -66,6 +66,35 @@ func TestVetProbeAddresses(t *testing.T) {
 	}
 }
 
+func TestProbeWithAddressRetainsOnlyPublicEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		link string
+		ip   string
+		want error
+	}{
+		{"hysteria2://fixture@1.1.1.1:443?obfs=salamander", "1.1.1.1", ErrProbeUnsupported},
+		{"hysteria2://fixture@127.0.0.1:443?obfs=salamander", "", ErrProbeUnsupported},
+		{"trojan://fixture@[::ffff:1.1.1.1]:443", "1.1.1.1", context.Canceled},
+	} {
+		profile, err := Parse(tc.link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A canceled context avoids opening any sockets. The unsupported and
+		// literal-address paths are still deterministic.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		latency, address, err := profile.ProbeWithAddress(ctx)
+		var expected netip.Addr
+		if tc.ip != "" {
+			expected = netip.MustParseAddr(tc.ip)
+		}
+		if latency != 0 || address != expected || !errors.Is(err, tc.want) {
+			t.Fatalf("address=%v latency=%v error=%v; want %v and %v", address, latency, err, expected, tc.want)
+		}
+	}
+}
+
 func TestProbeTCPConnect(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

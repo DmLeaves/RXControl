@@ -174,7 +174,7 @@ func (a *app) registerNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "tags 须为标签数组")
 			return
 		}
-		cleaned, err := cleanTags(input)
+		cleaned, err := cleanNodeTags(input)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -242,6 +242,11 @@ func (s *store) saveRegistration(ctx context.Context, digest, externalID string,
 			return 0, false, err
 		}
 	}
+	if tags != nil {
+		if err := clearNodeAutoTags(ctx, tx, id); err != nil {
+			return 0, false, err
+		}
+	}
 	return id, false, tx.Commit()
 }
 
@@ -258,8 +263,12 @@ func attachRegistration(ctx context.Context, tx *sql.Tx, externalID string, prof
 		if !validLabel(name, 120) {
 			name = strings.TrimSpace(externalID)
 		}
-		res, err := tx.ExecContext(ctx, "INSERT INTO nodes(name,scheme,server,port,uri,tags) VALUES(?,?,?,?,?,COALESCE(?,'[]'))",
-			name, profile.Scheme, profile.Server, profile.Port, profile.URI, tags)
+		createdTags := initialNodeTags(nil)
+		if tags != nil && *tags != "[]" {
+			createdTags = *tags
+		}
+		res, err := tx.ExecContext(ctx, "INSERT INTO nodes(name,scheme,server,port,uri,tags) VALUES(?,?,?,?,?,?)",
+			name, profile.Scheme, profile.Server, profile.Port, profile.URI, createdTags)
 		if err != nil {
 			return 0, false, err
 		}
@@ -273,6 +282,9 @@ func attachRegistration(ctx context.Context, tx *sql.Tx, externalID string, prof
 		return 0, false, errRegistrationConflict
 	case tags != nil:
 		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET tags=? WHERE id=?", *tags, id); err != nil {
+			return 0, false, err
+		}
+		if err := clearNodeAutoTags(ctx, tx, id); err != nil {
 			return 0, false, err
 		}
 	}

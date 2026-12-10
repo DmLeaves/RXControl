@@ -41,6 +41,10 @@ let settingsGeneration = 0;
 let registrationBusy = false;
 let deploymentGeneration = 0;
 let deploymentBusy = false;
+let testTagsJob;
+let testTagsTimer;
+let testTagsVisit = 0;
+let testTagsStarting = false;
 
 function browserFamily() {
   const userAgent = navigator.userAgent;
@@ -165,6 +169,9 @@ function showLogin(message = "", enrollmentRequired = false, locked = false) {
   editedNode = undefined;
   editedSubscription = undefined;
   pendingConfirmation = undefined;
+  stopTestTagsWatch();
+  testTagsJob = undefined;
+  feedback(byId("test-tags-error"));
   settingsGeneration += 1;
   nodeSettings = undefined;
   deploymentForm.reset();
@@ -208,6 +215,7 @@ function renderPage() {
     else link.removeAttribute("aria-current");
   }
   if (page === "node-settings" && !workspace.hidden) loadNodeSettings();
+  joinTestTagsWatch();
   if (page !== "node-settings") {
     clearRegistrationToken();
     clearDeploymentResult();
@@ -366,6 +374,80 @@ function tagsOf(node) {
   return node.tags || [];
 }
 
+function testTagsViewActive() {
+  return !workspace.hidden && currentPage() === "nodes" && !document.hidden;
+}
+
+function stopTestTagsWatch() {
+  clearTimeout(testTagsTimer);
+  testTagsVisit += 1;
+}
+
+function pendingTestCount() {
+  return state.nodes.filter(node => tagsOf(node).includes("待测试")).length;
+}
+
+function renderTestTags() {
+  const selected = state.selected.size;
+  const pending = pendingTestCount();
+  const target = byId("test-tags-target");
+  if (selected) {
+    target.textContent = `将测试已勾选的 ${selected} 个节点。`;
+  } else if (pending) {
+    target.textContent = `未勾选节点时，将测试全部 ${pending} 个待测试节点。`;
+  } else {
+    target.textContent = "勾选节点进行测试，或测试全部待测试节点。";
+  }
+  const start = byId("test-tags-button");
+  start.disabled = testTagsStarting || !!testTagsJob?.running || (!selected && !pending);
+  start.textContent = testTagsJob?.running || testTagsStarting ? "测试中…" : "测试并打标签";
+
+  const status = testTagsJob;
+  byId("test-tags-job").hidden = !status || (!status.running && !status.total);
+  if (!status) return;
+  const progress = byId("test-tags-progress");
+  progress.hidden = !status.running;
+  progress.max = status.total || 1;
+  progress.value = status.processed || 0;
+  const counts = [`已打标签 ${status.completed}`, `离线 ${status.offline}`, `信息不全 ${status.incomplete}`, `跳过 ${status.skipped}`];
+  const label = status.running ? "测试中" : "测试结果";
+  const note = !status.running && status.incomplete ? "。资料未查齐的待测试节点会保留原标签。" : "";
+  byId("test-tags-summary").textContent = `${label} ${status.processed}/${status.total} · ${counts.join(" · ")}${note}`;
+}
+
+function scheduleTestTagsWatch(visit) {
+  if (visit === testTagsVisit && testTagsViewActive()) {
+    clearTimeout(testTagsTimer);
+    testTagsTimer = setTimeout(() => readTestTagsJob(visit), 1600);
+  }
+}
+
+function displayTestTagsJob(status, visit, fromStart = false) {
+  const wasRunning = testTagsJob?.running;
+  testTagsJob = status;
+  feedback(byId("test-tags-error"), status.error);
+  renderTestTags();
+  if (status.running) scheduleTestTagsWatch(visit);
+  else if (wasRunning || fromStart) reload();
+}
+
+async function readTestTagsJob(visit) {
+  if (!testTagsViewActive() || visit !== testTagsVisit) return;
+  try {
+    const status = await request("/nodes/test-tags");
+    if (testTagsViewActive() && visit === testTagsVisit) displayTestTagsJob(status, visit);
+  } catch (error) {
+    if (!testTagsViewActive() || visit !== testTagsVisit) return;
+    feedback(byId("test-tags-error"), error.message);
+    if (testTagsJob?.running) scheduleTestTagsWatch(visit);
+  }
+}
+
+function joinTestTagsWatch() {
+  stopTestTagsWatch();
+  if (testTagsViewActive()) readTestTagsJob(testTagsVisit);
+}
+
 function allTags() {
   return [...new Set(state.nodes.flatMap(tagsOf))].sort((left, right) => left.localeCompare(right, "zh-CN"));
 }
@@ -392,6 +474,7 @@ function renderSelection() {
   byId("clear-selection").hidden = !state.selected.size;
   byId("create-selected").disabled = !state.selected.size;
   byId("batch-rename-button").disabled = !state.selected.size;
+  renderTestTags();
   const visible = filteredNodes();
   const visibleSelected = visible.filter(node => state.selected.has(node.id)).length;
   const selectAll = byId("select-all");
@@ -457,7 +540,7 @@ function renderNodeTable() {
     const tags = element("td", "node-tags");
     if (tagsOf(node).length) {
       const list = element("div", "tag-list");
-      for (const tag of tagsOf(node)) list.append(pill(tag));
+      for (const tag of tagsOf(node)) list.append(pill(tag, tag === "待测试" ? "unavailable" : ""));
       tags.append(list);
     } else {
       tags.append(element("span", "muted", "—"));
@@ -925,6 +1008,27 @@ byId("refresh-node-health").addEventListener("click", async event => {
     control.disabled = false;
   }
 });
+byId("test-tags-button").addEventListener("click", async () => {
+  const nodeIds = [...state.selected];
+  if (testTagsStarting || testTagsJob?.running || (!nodeIds.length && !pendingTestCount())) return;
+  testTagsStarting = true;
+  stopTestTagsWatch();
+  feedback(byId("test-tags-error"));
+  renderTestTags();
+  try {
+    const status = await request("/nodes/test-tags", "POST", { nodeIds });
+    if (testTagsViewActive()) {
+      stopTestTagsWatch();
+      displayTestTagsJob(status, testTagsVisit, true);
+    }
+  } catch (error) {
+    if (testTagsViewActive()) feedback(byId("test-tags-error"), error.message);
+  } finally {
+    testTagsStarting = false;
+    renderTestTags();
+  }
+});
+document.addEventListener("visibilitychange", joinTestTagsWatch);
 
 window.addEventListener("hashchange", () => {
   renderPage();

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -80,6 +81,7 @@ func (s *store) batchRename(ctx context.Context, selected map[int64]bool, revisi
 			if err := json.Unmarshal([]byte(tags), &item.Tags); err != nil {
 				return renamePlan{}, err
 			}
+			item.Tags = slices.DeleteFunc(item.Tags, func(tag string) bool { return tag == pendingTestTag })
 			if len(item.Tags) > 0 {
 				candidates = append(candidates, item)
 				continue

@@ -133,6 +133,11 @@ h2 { font-size: 17px; font-weight: 650; line-height: 1.45; overflow-wrap: anywhe
 .metric strong { font-size: 32px; letter-spacing: -.045em; line-height: 1; font-variant-numeric: tabular-nums; }
 
 .panel { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.test-tags-info { display: grid; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+.test-tags-guidance { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 14px; }
+.test-tags-guidance p, .test-tags-job { font-size: 13px; }
+.test-tags-job { display: grid; gap: 5px; }
+.test-tags-job progress { width: min(100%, 250px); height: 8px; accent-color: var(--accent); }
 .toolbar { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px; }
 .filters, .selection-tools { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .filters { flex: 1 1 365px; }
@@ -267,11 +272,14 @@ dialog::backdrop { background: #050b0cbd; }
   .nav-link { min-width: 0; min-height: 37px; }
   .content { padding: 25px 14px 42px; }
   .page-header { margin-bottom: 18px; }
+  .node-page-header { flex-wrap: wrap; gap: 9px 13px; }
+  .node-page-header .page-actions { justify-content: flex-start; }
   .metrics { gap: 7px; margin-bottom: 15px; }
   .metric { gap: 6px; padding: 11px 8px; }
   .metric-label { font-size: 12px; }
   .metric strong { font-size: 26px; }
   .toolbar { padding: 9px; }
+  .test-tags-info { padding-inline: 9px; }
   .filters { flex: 1 1 100%; flex-wrap: nowrap; }
   .filters input { width: 100%; min-width: 0; }
   .filters select { max-width: 128px; }

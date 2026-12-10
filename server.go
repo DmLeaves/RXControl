@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"embed"
@@ -36,6 +37,7 @@ type app struct {
 	sessionKey []byte
 	now        func() time.Time
 	healthWake chan struct{}
+	tagTester  nodeTagTester
 }
 
 func newApp(s *store, publicURL string) (*app, error) {
@@ -43,7 +45,10 @@ func newApp(s *store, publicURL string) (*app, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	return &app{store: s, publicURL: publicURL, sessionKey: key, now: time.Now, healthWake: make(chan struct{}, 1)}, nil
+	return &app{
+		store: s, publicURL: publicURL, sessionKey: key, now: time.Now, healthWake: make(chan struct{}, 1),
+		tagTester: nodeTagTester{ctx: context.Background(), probe: node.Profile.ProbeWithAddress, lookup: lookupNodeGeo},
+	}, nil
 }
 
 func (a *app) routes() http.Handler {
@@ -63,6 +68,8 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /api/nodes", a.requireAdmin(a.listNodes))
 	mux.HandleFunc("POST /api/nodes/import", a.requireAdmin(a.importNodes))
 	mux.HandleFunc("POST /api/nodes/register", a.registerNode)
+	mux.HandleFunc("GET /api/nodes/test-tags", a.requireAdmin(a.nodeTagTestStatus))
+	mux.HandleFunc("POST /api/nodes/test-tags", a.requireAdmin(a.startNodeTagTest))
 	mux.HandleFunc("POST /api/nodes/batch-rename", a.requireAdmin(a.batchRenameNodes))
 	mux.HandleFunc("PUT /api/nodes/{id}", a.requireAdmin(a.editNode))
 	mux.HandleFunc("DELETE /api/nodes/{id}", a.requireAdmin(a.deleteNode))
@@ -170,22 +177,7 @@ func validLabel(text string, max int) bool {
 }
 
 func cleanTags(tags []string) ([]string, error) {
-	result := make([]string, 0, len(tags))
-	seen := make(map[string]bool)
-	for _, label := range tags {
-		label = strings.TrimSpace(label)
-		if label == "" || seen[label] {
-			continue
-		}
-		if !validLabel(label, 48) {
-			return nil, errors.New("标签须为 1–48 个字符")
-		}
-		result, seen[label] = append(result, label), true
-	}
-	if len(result) > 20 {
-		return nil, errors.New("最多填写 20 个标签")
-	}
-	return result, nil
+	return cleanTagsWithLimit(tags, 20)
 }
 
 func decodeLinkList(text string) string {
@@ -214,7 +206,7 @@ func (a *app) importNodes(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	tags, err := cleanTags(body.Tags)
+	tags, err := cleanNodeTags(body.Tags)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -302,7 +294,7 @@ func (a *app) editNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "节点名称须为 1–120 个字符")
 		return
 	}
-	tags, err := cleanTags(body.Tags)
+	tags, err := cleanNodeTags(body.Tags)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
