@@ -12,6 +12,7 @@ const confirmation = byId("confirm-dialog");
 const backupDialog = byId("backup-dialog");
 const backupForm = byId("backup-form");
 const subscriptionForm = byId("subscription-form");
+const deploymentForm = byId("deployment-form");
 const state = {
   nodes: [],
   subscriptions: [],
@@ -23,6 +24,11 @@ const schemes = {
   vless: "VLESS", vmess: "VMess", trojan: "Trojan", ss: "Shadowsocks",
   hysteria2: "Hysteria2", tuic: "TUIC", anytls: "AnyTLS",
 };
+const installerURL = "https://raw.githubusercontent.com/DmLeaves/Rx-ui/main/install-core.sh";
+const deploymentSNIDefaults = {
+  hysteria2: "留空使用 tls", vless: "留空使用 www.microsoft.com",
+  anytls: "留空根据证书选择", tuic: "留空根据证书选择",
+};
 let editedNode;
 let editedSubscription;
 let pendingConfirmation;
@@ -33,6 +39,8 @@ let enrollmentKey;
 let nodeSettings;
 let settingsGeneration = 0;
 let registrationBusy = false;
+let deploymentGeneration = 0;
+let deploymentBusy = false;
 
 function browserFamily() {
   const userAgent = navigator.userAgent;
@@ -159,6 +167,8 @@ function showLogin(message = "", enrollmentRequired = false, locked = false) {
   pendingConfirmation = undefined;
   settingsGeneration += 1;
   nodeSettings = undefined;
+  deploymentForm.reset();
+  clearDeploymentResult();
   clearRegistrationToken();
   renderNodeSettings();
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
@@ -198,7 +208,10 @@ function renderPage() {
     else link.removeAttribute("aria-current");
   }
   if (page === "node-settings" && !workspace.hidden) loadNodeSettings();
-  if (page !== "node-settings") clearRegistrationToken();
+  if (page !== "node-settings") {
+    clearRegistrationToken();
+    clearDeploymentResult();
+  }
 }
 
 function clearRegistrationToken() {
@@ -231,6 +244,7 @@ function renderNodeSettings() {
     form.elements.deleteAfterMinutes.value = nodeSettings.deleteAfterMinutes;
   }
   renderRegistration();
+  renderDeploymentFields();
 }
 
 async function loadNodeSettings() {
@@ -239,6 +253,7 @@ async function loadNodeSettings() {
   const error = byId("node-settings-error");
   control.disabled = true;
   nodeSettings = undefined;
+  clearDeploymentResult();
   renderNodeSettings();
   feedback(error);
   try {
@@ -269,6 +284,50 @@ async function changeRegistration(method) {
     registrationBusy = false;
     renderRegistration();
   }
+}
+
+function clearDeploymentResult() {
+  deploymentGeneration += 1;
+  byId("deployment-command").value = "";
+  byId("deployment-expiry").textContent = "";
+  byId("deployment-result").hidden = true;
+  feedback(byId("deployment-error"));
+}
+
+function renderDeploymentFields() {
+  byId("deployment-controls").disabled = deploymentBusy || !nodeSettings?.registrationURL;
+  const protocol = deploymentForm.elements.protocol.value;
+  deploymentForm.elements.sni.placeholder = deploymentSNIDefaults[protocol];
+  const certificates = byId("deployment-certificates");
+  certificates.hidden = certificates.disabled = !["anytls", "tuic"].includes(protocol);
+}
+
+function bashArgument(value) {
+  return "'" + value.replaceAll("'", "'\"'\"'") + "'";
+}
+
+function deploymentCommand(data) {
+  const endpoint = new URL(nodeSettings.registrationURL, location.href);
+  const localHTTP = endpoint.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
+  if ((!localHTTP && endpoint.protocol !== "https:") || endpoint.pathname !== "/api/nodes/register" ||
+      endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw new Error("登记地址须使用 HTTPS，本机可使用 HTTP。");
+  }
+  const value = key => (data.get(key) || "").trim();
+  const port = key => value(key) ? String(Number(value(key))) : "";
+  const cert = value("cert");
+  const key = value("key");
+  if (!!cert !== !!key) throw new Error("请同时填写证书链和私钥路径，或两项均留空。");
+  const tags = readTags(value("tags"));
+  if (tags.length > 20 || tags.some(tag => [...tag].length > 48)) throw new Error("最多填写 20 个标签，每个标签最多 48 个字符。");
+  const args = [
+    ["control", endpoint.href], ["protocol", value("protocol")], ["start", value("start")],
+    ["sni", value("sni")], ["host", value("host")], ["port", port("port")],
+    ["public-port", port("publicPort")], ["cert", cert], ["key", key],
+    ["name", value("name")], ["node-id", value("nodeId")], ...tags.map(tag => ["tag", tag]),
+  ];
+  const command = `bash <(curl -fsSL ${installerURL})`;
+  return [command, ...args.filter(([, arg]) => arg).map(([flag, arg]) => `--${flag} ${bashArgument(arg)}`)].join(" \\\n  ");
 }
 
 async function showWorkspace() {
@@ -814,6 +873,49 @@ byId("revoke-registration-token").addEventListener("click", () => {
 });
 byId("copy-registration-token").addEventListener("click", () => copy(byId("registration-token").value, "登记令牌已复制"));
 byId("copy-registration-url").addEventListener("click", () => copy(byId("registration-url").value, "登记地址已复制"));
+deploymentForm.addEventListener("input", () => {
+  clearDeploymentResult();
+  renderDeploymentFields();
+});
+deploymentForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (deploymentBusy || !nodeSettings) return;
+  clearDeploymentResult();
+  const generation = deploymentGeneration;
+  const data = new FormData(deploymentForm);
+  try {
+    const command = deploymentCommand(data);
+    deploymentBusy = true;
+    renderDeploymentFields();
+    const { token, expiresAt } = await request("/node-settings/deployment-token", "POST", {});
+    if (generation !== deploymentGeneration) return;
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("生成的登记令牌无效。");
+    const expires = new Date(expiresAt);
+    if (Number.isNaN(expires.getTime())) throw new Error("无法读取登记令牌的有效期。");
+    byId("deployment-command").value = `RXCONTROL_TOKEN=${bashArgument(token)} ${command}`;
+    byId("deployment-expiry").textContent = `登记令牌有效至 ${expires.toLocaleString("zh-CN")}`;
+    byId("deployment-result").hidden = false;
+  } catch (error) {
+    if (generation === deploymentGeneration) feedback(byId("deployment-error"), error.message);
+  } finally {
+    deploymentBusy = false;
+    renderDeploymentFields();
+  }
+});
+byId("copy-deployment-command").addEventListener("click", () => copy(byId("deployment-command").value, "部署命令已复制"));
+byId("download-deployment-script").addEventListener("click", () => {
+  const command = byId("deployment-command").value;
+  if (!command) return;
+  const file = new Blob(["#!/usr/bin/env bash\n", command, "\n"], { type: "text/x-shellscript;charset=utf-8" });
+  const url = URL.createObjectURL(file);
+  const anchor = element("a");
+  anchor.href = url;
+  anchor.download = `rx-ui-${deploymentForm.elements.protocol.value}.sh`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
 byId("refresh-node-health").addEventListener("click", async event => {
   const control = event.currentTarget;
   control.disabled = true;

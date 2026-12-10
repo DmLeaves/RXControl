@@ -70,6 +70,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("PUT /api/node-settings", a.requireAdmin(a.updateNodeSettings))
 	mux.HandleFunc("POST /api/node-settings/registration-token", a.requireAdmin(a.issueRegistrationToken))
 	mux.HandleFunc("DELETE /api/node-settings/registration-token", a.requireAdmin(a.revokeRegistrationToken))
+	mux.HandleFunc("POST /api/node-settings/deployment-token", a.requireAdmin(a.issueDeploymentToken))
 	mux.HandleFunc("GET /api/subscriptions", a.requireAdmin(a.listSubscriptions))
 	mux.HandleFunc("POST /api/subscriptions", a.requireAdmin(a.saveSubscription))
 	mux.HandleFunc("PUT /api/subscriptions/{id}", a.requireAdmin(a.saveSubscription))

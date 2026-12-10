@@ -11,13 +11,14 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/DmLeaves/RXControl/internal/node"
 )
 
 const (
 	registrationTokenBytes = 32
-	registrationTokenQuery = "SELECT token_hash FROM node_registration_policy WHERE id=1"
+	deploymentTokenTTL     = 24 * time.Hour
 )
 
 var (
@@ -49,16 +50,21 @@ func registrationBearer(r *http.Request) string {
 	return token
 }
 
-func checkRegistrationToken(row *sql.Row, digest string) error {
+func checkRegistrationToken(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, digest string, now time.Time) error {
 	var saved string
-	err := row.Scan(&saved)
+	var deploymentActive bool
+	err := db.QueryRowContext(ctx, `
+		SELECT token_hash, EXISTS(SELECT 1 FROM node_deployment_tokens WHERE token_hash=? AND expires_at>?)
+		FROM node_registration_policy WHERE id=1`, digest, now.Unix()).Scan(&saved, &deploymentActive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errRegistrationUnauthorized
 	}
 	if err != nil {
 		return err
 	}
-	if saved == "" || subtle.ConstantTimeCompare([]byte(saved), []byte(digest)) != 1 {
+	if !deploymentActive && (saved == "" || subtle.ConstantTimeCompare([]byte(saved), []byte(digest)) != 1) {
 		return errRegistrationUnauthorized
 	}
 	return nil
@@ -93,6 +99,39 @@ func (a *app) revokeRegistrationToken(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, a.store.setRegistrationToken(r.Context(), ""))
 }
 
+func (a *app) issueDeploymentToken(w http.ResponseWriter, r *http.Request) {
+	token, err := randomToken(registrationTokenBytes)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	now := a.now()
+	expiresAt := now.Add(deploymentTokenTTL).UTC()
+	if err := a.store.saveDeploymentToken(r.Context(), registrationTokenDigest(token), now, expiresAt); err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, struct {
+		Token     string    `json:"token"`
+		ExpiresAt time.Time `json:"expiresAt"`
+	}{token, expiresAt})
+}
+
+func (s *store) saveDeploymentToken(ctx context.Context, digest string, now, expiresAt time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM node_deployment_tokens WHERE expires_at<=?", now.Unix()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO node_deployment_tokens(token_hash,expires_at) VALUES(?,?)", digest, expiresAt.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *store) setRegistrationToken(ctx context.Context, digest string) error {
 	_, err := s.db.ExecContext(ctx, "INSERT INTO node_registration_policy(id,token_hash) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash", digest)
 	return err
@@ -107,7 +146,7 @@ func (a *app) registerNode(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	digest := registrationTokenDigest(token)
 	// Reject unauthorized requests without reading their body or holding a transaction open.
-	if err := checkRegistrationToken(a.store.db.QueryRowContext(ctx, registrationTokenQuery), digest); err != nil {
+	if err := checkRegistrationToken(ctx, a.store.db, digest, a.now()); err != nil {
 		writeRegistrationError(w, err)
 		return
 	}
@@ -143,7 +182,7 @@ func (a *app) registerNode(w http.ResponseWriter, r *http.Request) {
 		encoded := encodeTags(cleaned)
 		tags = &encoded
 	}
-	id, created, err := a.store.saveRegistration(ctx, digest, body.NodeID, profile, tags)
+	id, created, err := a.store.saveRegistration(ctx, digest, body.NodeID, profile, tags, a.now())
 	if err != nil {
 		writeRegistrationError(w, err)
 		return
@@ -158,14 +197,14 @@ func (a *app) registerNode(w http.ResponseWriter, r *http.Request) {
 	}{id, body.NodeID})
 }
 
-func (s *store) saveRegistration(ctx context.Context, digest, externalID string, profile node.Profile, tags *string) (int64, bool, error) {
+func (s *store) saveRegistration(ctx context.Context, digest, externalID string, profile node.Profile, tags *string, now time.Time) (int64, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback()
-	// A token can be rotated while the request body is being read.
-	if err := checkRegistrationToken(tx.QueryRowContext(ctx, registrationTokenQuery), digest); err != nil {
+	// The token can expire or be rotated while the request body is being read.
+	if err := checkRegistrationToken(ctx, tx, digest, now); err != nil {
 		return 0, false, err
 	}
 	var id int64

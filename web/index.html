@@ -133,7 +133,7 @@
             </form>
           </section>
           <section class="panel settings-panel" aria-labelledby="registration-title">
-            <div class="settings-heading"><h2 id="registration-title">节点登记令牌</h2><span id="registration-status" class="pill" hidden></span></div>
+            <div class="settings-heading"><h2 id="registration-title">长期登记令牌</h2><span id="registration-status" class="pill" hidden></span></div>
             <p class="muted">令牌生成后只显示一次。轮换或撤销会让旧令牌失效，已登记的节点会保留。</p>
             <div class="settings-actions">
               <button id="generate-registration-token" class="button primary" type="button" disabled>生成令牌</button>
@@ -160,6 +160,52 @@
 Content-Type: application/json
 
 {"nodeId":"vps-01","uri":"hysteria2://…","tags":["VPS"]}</code></pre>
+              </div>
+            </div>
+          </section>
+          <section class="panel settings-panel" aria-labelledby="deployment-title">
+            <div>
+              <h2 id="deployment-title">生成 Rx-ui 无面板部署命令</h2>
+              <p class="muted settings-note">在节点服务器上以 root 执行。内核启动后会自动登记到当前 RXControl。</p>
+            </div>
+            <form id="deployment-form">
+              <fieldset id="deployment-controls" class="form-grid settings-fields deployment-fields" disabled>
+                <div class="deployment-grid">
+                  <label class="field">协议<select name="protocol"><option value="hysteria2">Hysteria2</option><option value="vless">VLESS + REALITY（原生 TCP + Vision）</option><option value="anytls">AnyTLS</option><option value="tuic">TUIC</option></select></label>
+                  <label class="field">启动方式<select name="start"><option value="auto">自动选择</option><option value="systemd">systemd</option><option value="openrc">OpenRC</option><option value="background">后台运行</option></select></label>
+                  <label class="field">SNI（可选）<input name="sni" maxlength="253" placeholder="留空使用 tls" spellcheck="false"></label>
+                </div>
+                <fieldset id="deployment-certificates" class="form-grid settings-fields deployment-fields" hidden disabled>
+                  <legend class="deployment-legend">TLS 证书</legend>
+                  <div class="deployment-grid">
+                    <label class="field">证书链路径<input name="cert" placeholder="/etc/ssl/fullchain.pem" spellcheck="false"></label>
+                    <label class="field">私钥路径<input name="key" placeholder="/etc/ssl/privkey.pem" spellcheck="false"></label>
+                  </div>
+                  <p class="muted">填写节点服务器上的文件路径，或留空在安装时输入。</p>
+                </fieldset>
+                <details>
+                  <summary>更多选项</summary>
+                  <div class="deployment-grid deployment-details">
+                    <label class="field">公网域名或 IP<input name="host" maxlength="253" placeholder="留空自动识别" spellcheck="false"></label>
+                    <label class="field">本机监听端口<input name="port" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="443"></label>
+                    <label class="field">公网端口<input name="publicPort" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="默认同监听端口"></label>
+                    <label class="field">节点名称<input name="name" maxlength="120" placeholder="默认使用节点主机名"></label>
+                    <label class="field">登记编号<input name="nodeId" maxlength="120" placeholder="默认生成并保留" spellcheck="false"></label>
+                    <label class="field">标签<input name="tags" placeholder="用逗号分隔"></label>
+                  </div>
+                </details>
+                <p class="muted">命令自带有效期为 24 小时的登记令牌。</p>
+                <p class="feedback" id="deployment-error" role="alert" hidden></p>
+                <div><button class="button primary" type="submit">生成命令</button></div>
+              </fieldset>
+            </form>
+            <div class="settings-result" id="deployment-result" hidden>
+              <label class="field" for="deployment-command">部署命令</label>
+              <textarea id="deployment-command" class="deployment-command" readonly spellcheck="false" wrap="off"></textarea>
+              <p class="muted" id="deployment-expiry"></p>
+              <div class="settings-actions">
+                <button class="button outlined" id="copy-deployment-command" type="button">复制命令</button>
+                <button class="button text-button" id="download-deployment-script" type="button">下载脚本</button>
               </div>
             </div>
           </section>

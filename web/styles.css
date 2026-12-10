@@ -204,6 +204,13 @@ tbody tr.selected td { background: #202f2a; }
 .settings-value { display: flex; gap: 8px; }
 .settings-value input { min-width: 0; font-family: Consolas, "Liberation Mono", monospace; }
 .registration-example pre { margin: 6px 0 0; padding: 10px; border-radius: 8px; background: var(--field); border: 1px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap; }
+.deployment-fields input { max-width: none; }
+.deployment-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 12px; }
+.deployment-grid .field { min-width: 0; }
+.deployment-fields summary { width: fit-content; cursor: pointer; color: var(--accent); }
+.deployment-details { margin-top: 10px; }
+.deployment-legend { font-weight: 600; margin-bottom: 6px; }
+.deployment-command { width: 100%; min-height: 100px; font-family: Consolas, "Liberation Mono", monospace; }
 
 .login-view { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: radial-gradient(ellipse at 50% 38%, #234133, var(--canvas) 65%); }
 .login-card { width: min(100%, 420px); padding: 32px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: 0 22px 70px #08121177; }

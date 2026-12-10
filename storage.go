@@ -91,6 +91,9 @@ func openStore(path string) (*store, error) {
 			id INTEGER PRIMARY KEY CHECK(id=1), token_hash TEXT NOT NULL DEFAULT ''
 		);
 		INSERT OR IGNORE INTO node_registration_policy(id) VALUES(1);
+		CREATE TABLE IF NOT EXISTS node_deployment_tokens (
+			token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS node_monitor_policy (
 			id INTEGER PRIMARY KEY CHECK(id=1), interval_minutes INTEGER NOT NULL DEFAULT 5,
 			delete_after_minutes INTEGER NOT NULL DEFAULT 0

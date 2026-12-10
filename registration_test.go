@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const registrationTokenPath = "/api/node-settings/registration-token"
@@ -65,7 +66,7 @@ func TestNodeRegistrationAuthorization(t *testing.T) {
 
 	token := issueTestRegistrationToken(f)
 	var saved string
-	if err := f.app.store.db.QueryRow(registrationTokenQuery).Scan(&saved); err != nil {
+	if err := f.app.store.db.QueryRow("SELECT token_hash FROM node_registration_policy WHERE id=1").Scan(&saved); err != nil {
 		t.Fatal(err)
 	}
 	if saved == token || saved != fmt.Sprintf("%x", sha256.Sum256([]byte(token))) {
@@ -93,6 +94,40 @@ func TestNodeRegistrationAuthorization(t *testing.T) {
 	if len(nodes) != 1 || nodes[0].ID != added.ID {
 		t.Fatal("revocation changed the existing node")
 	}
+}
+
+func TestDeploymentTokenExpiresAndSupportsRegistration(t *testing.T) {
+	f := startTestApp(t)
+	const path = "/api/node-settings/deployment-token"
+	f.call("POST", path, nil, http.StatusUnauthorized, nil)
+	f.enroll()
+	start := f.app.now()
+	var issued struct {
+		Token     string
+		ExpiresAt time.Time
+	}
+	response := f.call("POST", path, nil, http.StatusCreated, &issued)
+	if !issued.ExpiresAt.Equal(start.Add(24*time.Hour)) || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("deployment credentials must expire and must not be cached")
+	}
+	var saved string
+	if err := f.app.store.db.QueryRow("SELECT token_hash FROM node_deployment_tokens").Scan(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved == issued.Token || saved != registrationTokenDigest(issued.Token) {
+		t.Fatal("deployment token must be stored as a SHA-256 digest")
+	}
+	first := map[string]string{"nodeId": "temporary-1", "uri": "trojan://sample@one.example.org:443#One"}
+	second := map[string]string{"nodeId": "temporary-2", "uri": "trojan://sample@two.example.org:443#Two"}
+	created := postRegistration(f, issued.Token, first, http.StatusCreated)
+	postRegistration(f, issued.Token, second, http.StatusCreated)
+	longLived := issueTestRegistrationToken(f)
+	if repeated := postRegistration(f, issued.Token, first, http.StatusOK); repeated != created {
+		t.Fatal("deployment token retries must preserve node identity")
+	}
+	f.app.now = func() time.Time { return issued.ExpiresAt }
+	postRegistration(f, issued.Token, first, http.StatusUnauthorized)
+	postRegistration(f, longLived, first, http.StatusOK)
 }
 
 func TestNodeRegistrationClaimsAndRefreshesExistingNode(t *testing.T) {
