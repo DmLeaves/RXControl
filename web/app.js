@@ -30,6 +30,9 @@ let pendingRename;
 let toastTimer;
 let fingerprint;
 let enrollmentKey;
+let nodeSettings;
+let settingsGeneration = 0;
+let registrationBusy = false;
 
 function browserFamily() {
   const userAgent = navigator.userAgent;
@@ -154,6 +157,10 @@ function showLogin(message = "", enrollmentRequired = false, locked = false) {
   editedNode = undefined;
   editedSubscription = undefined;
   pendingConfirmation = undefined;
+  settingsGeneration += 1;
+  nodeSettings = undefined;
+  clearRegistrationToken();
+  renderNodeSettings();
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   byId("import-form").reset();
   byId("node-form").reset();
@@ -177,16 +184,90 @@ function showLogin(message = "", enrollmentRequired = false, locked = false) {
 }
 
 function currentPage() {
-  return location.hash === "#subscriptions" ? "subscriptions" : "nodes";
+  const page = location.hash.slice(1);
+  return ["subscriptions", "node-settings"].includes(page) ? page : "nodes";
 }
 
 function renderPage() {
   const page = currentPage();
   byId("nodes-view").hidden = page !== "nodes";
   byId("subscriptions-view").hidden = page !== "subscriptions";
+  byId("node-settings-view").hidden = page !== "node-settings";
   for (const link of document.querySelectorAll("[data-page]")) {
     if (link.dataset.page === page) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
+  }
+  if (page === "node-settings" && !workspace.hidden) loadNodeSettings();
+  if (page !== "node-settings") clearRegistrationToken();
+}
+
+function clearRegistrationToken() {
+  byId("registration-token").value = "";
+  byId("registration-token-result").hidden = true;
+}
+
+function renderRegistration() {
+  const status = byId("registration-status");
+  const generate = byId("generate-registration-token");
+  const revoke = byId("revoke-registration-token");
+  const active = !!nodeSettings?.registrationEnabled;
+  status.hidden = !nodeSettings;
+  status.textContent = active ? "已启用" : "未启用";
+  status.classList.toggle("supported", active);
+  generate.textContent = active ? "轮换令牌" : "生成令牌";
+  generate.disabled = !nodeSettings || registrationBusy;
+  revoke.hidden = !active;
+  revoke.disabled = registrationBusy;
+  const address = byId("registration-url");
+  address.value = nodeSettings?.registrationURL ? new URL(nodeSettings.registrationURL, location.href).href : "";
+  byId("registration-usage").hidden = !address.value;
+}
+
+function renderNodeSettings() {
+  const form = byId("monitor-form");
+  byId("monitor-controls").disabled = !nodeSettings;
+  if (nodeSettings) {
+    form.elements.intervalMinutes.value = nodeSettings.intervalMinutes;
+    form.elements.deleteAfterMinutes.value = nodeSettings.deleteAfterMinutes;
+  }
+  renderRegistration();
+}
+
+async function loadNodeSettings() {
+  const generation = ++settingsGeneration;
+  const control = byId("reload-node-settings");
+  const error = byId("node-settings-error");
+  control.disabled = true;
+  nodeSettings = undefined;
+  renderNodeSettings();
+  feedback(error);
+  try {
+    const settings = await request("/node-settings");
+    if (generation !== settingsGeneration) return;
+    nodeSettings = settings;
+    renderNodeSettings();
+  } catch (err) {
+    if (generation === settingsGeneration) feedback(error, err.message);
+  } finally {
+    if (generation === settingsGeneration) control.disabled = false;
+  }
+}
+
+async function changeRegistration(method) {
+  registrationBusy = true;
+  renderRegistration();
+  try {
+    const result = await request("/node-settings/registration-token", method, method === "POST" ? {} : undefined);
+    clearRegistrationToken();
+    if (nodeSettings) nodeSettings.registrationEnabled = method === "POST";
+    if (method === "POST" && !workspace.hidden && currentPage() === "node-settings") {
+      byId("registration-token").value = result.token;
+      byId("registration-token-result").hidden = false;
+    }
+    return method === "POST" ? "登记令牌已生成" : "登记令牌已撤销";
+  } finally {
+    registrationBusy = false;
+    renderRegistration();
   }
 }
 
@@ -268,6 +349,33 @@ function pill(text, style = "") {
   return element("span", `pill ${style}`, text);
 }
 
+const healthTimeFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium" });
+
+function healthTime(prefix, value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return null;
+  const line = element("span", "health-time", `${prefix} `);
+  const time = element("time", "", healthTimeFormat.format(date));
+  time.dateTime = value;
+  time.title = date.toISOString();
+  line.append(time);
+  return line;
+}
+
+function nodeHealthCell(health) {
+  const cell = element("td", "node-health");
+  const states = { online: ["在线", "supported"], offline: ["离线", "offline"], unsupported: ["无法检测"] };
+  cell.append(pill(...(states[health?.status] || ["待检查"])));
+  if (Number.isFinite(health?.latencyMs) && health.latencyMs >= 0) {
+    cell.append(element("span", "health-latency", `${health.latencyMs} ms`));
+  }
+  const checked = healthTime("检查于", health?.checkedAt);
+  if (checked) cell.append(checked);
+  const offlineSince = healthTime("离线起始", health?.offlineSince);
+  if (offlineSince) cell.append(offlineSince);
+  return cell;
+}
+
 function renderNodeTable() {
   const nodes = filteredNodes();
   const rows = document.createDocumentFragment();
@@ -308,7 +416,7 @@ function renderNodeTable() {
       })),
     );
     actions.append(actionsList);
-    row.append(selectCell, identity, endpoint, tags, clash, actions);
+    row.append(selectCell, identity, endpoint, tags, nodeHealthCell(node.health), clash, actions);
     rows.append(row);
   }
   byId("node-rows").replaceChildren(rows);
@@ -658,7 +766,68 @@ byId("logout-button").addEventListener("click", async event => {
   }
 });
 
-window.addEventListener("hashchange", renderPage);
+byId("reload-node-settings").addEventListener("click", loadNodeSettings);
+byId("monitor-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const fields = byId("monitor-controls");
+  if (!nodeSettings || fields.disabled) return;
+  const intervalMinutes = form.elements.intervalMinutes.valueAsNumber;
+  const deleteAfterMinutes = form.elements.deleteAfterMinutes.valueAsNumber;
+  const error = byId("node-settings-error");
+  feedback(error);
+  const generation = ++settingsGeneration;
+  const refresh = byId("reload-node-settings");
+  refresh.disabled = fields.disabled = true;
+  try {
+    const settings = await request("/node-settings", "PUT", { intervalMinutes, deleteAfterMinutes });
+    if (generation === settingsGeneration) {
+      nodeSettings = settings;
+      notify("监测设置已保存");
+    }
+  } catch (err) {
+    if (generation === settingsGeneration) feedback(error, err.message);
+  } finally {
+    if (generation === settingsGeneration) {
+      refresh.disabled = false;
+      renderNodeSettings();
+    }
+  }
+});
+
+byId("generate-registration-token").addEventListener("click", async () => {
+  if (!nodeSettings || registrationBusy) return;
+  const error = byId("node-settings-error");
+  feedback(error);
+  if (nodeSettings.registrationEnabled) {
+    openConfirmation("轮换登记令牌", "轮换后，旧令牌将立即失效。已经登记的节点会保留。", "轮换令牌", () => changeRegistration("POST"));
+    return;
+  }
+  try {
+    notify(await changeRegistration("POST"));
+  } catch (err) {
+    feedback(error, err.message);
+  }
+});
+byId("revoke-registration-token").addEventListener("click", () => {
+  openConfirmation("撤销登记令牌", "撤销后，登记请求将停用。已经登记的节点会保留。", "撤销令牌", () => changeRegistration("DELETE"));
+});
+byId("copy-registration-token").addEventListener("click", () => copy(byId("registration-token").value, "登记令牌已复制"));
+byId("copy-registration-url").addEventListener("click", () => copy(byId("registration-url").value, "登记地址已复制"));
+byId("refresh-node-health").addEventListener("click", async event => {
+  const control = event.currentTarget;
+  control.disabled = true;
+  try {
+    await reload();
+  } finally {
+    control.disabled = false;
+  }
+});
+
+window.addEventListener("hashchange", () => {
+  renderPage();
+  if (!workspace.hidden && currentPage() === "nodes") reload();
+});
 byId("node-search").addEventListener("input", renderNodeTable);
 byId("tag-filter").addEventListener("change", renderNodeTable);
 byId("select-all").addEventListener("change", event => {

@@ -174,6 +174,10 @@ tbody tr.selected td { background: #202f2a; }
 .pill.protocol { color: #a4decc; background: #233b34; }
 .pill.supported { background: #243e32; color: #9bebc3; white-space: nowrap; }
 .pill.unavailable { background: #3c3224; color: #f0cf9b; white-space: nowrap; }
+.pill.offline { color: #ffb5ad; background: #422d2b; }
+.node-health { min-width: 126px; }
+.health-latency { margin-left: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.health-time { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
 .row-actions { display: flex; white-space: nowrap; }
 
 .empty { display: grid; justify-items: center; gap: 12px; padding: 55px 14px 60px; text-align: center; }
@@ -189,6 +193,17 @@ tbody tr.selected td { background: #202f2a; }
 .subscription-actions, .subscription-management { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .subscription-actions { margin-top: 7px; }
 .subscription-management { padding-top: 7px; border-top: 1px solid var(--line); }
+
+.settings-panels { display: grid; gap: 16px; }
+.settings-panel { display: grid; gap: 14px; padding: 19px; }
+.settings-heading, .settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.settings-note { margin-top: 5px; }
+.settings-fields { padding: 0; margin: 0; min-width: 0; border: 0; }
+.settings-fields input { max-width: 210px; }
+.settings-result { display: grid; gap: 5px; }
+.settings-value { display: flex; gap: 8px; }
+.settings-value input { min-width: 0; font-family: Consolas, "Liberation Mono", monospace; }
+.registration-example pre { margin: 6px 0 0; padding: 10px; border-radius: 8px; background: var(--field); border: 1px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap; }
 
 .login-view { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: radial-gradient(ellipse at 50% 38%, #234133, var(--canvas) 65%); }
 .login-card { width: min(100%, 420px); padding: 32px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: 0 22px 70px #08121177; }
@@ -241,7 +256,7 @@ dialog::backdrop { background: #050b0cbd; }
   .sidebar .brand { margin: 0; }
   .sidebar-actions { grid-column: 2; grid-row: 1; align-self: center; margin: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; }
   .sidebar-actions .button { padding-inline: 5px; }
-  .sidebar nav { grid-column: 1 / -1; display: flex; }
+  .sidebar nav { grid-column: 1 / -1; display: flex; flex-wrap: wrap; }
   .nav-link { min-width: 0; min-height: 37px; }
   .content { padding: 25px 14px 42px; }
   .page-header { margin-bottom: 18px; }
@@ -262,7 +277,7 @@ dialog::backdrop { background: #050b0cbd; }
   tbody tr {
     display: grid;
     grid-template-columns: 23px minmax(0, 1fr) auto;
-    grid-template-areas: "check identity clash" ". endpoint endpoint" ". tags tags" ". actions actions";
+    grid-template-areas: "check identity clash" ". endpoint endpoint" ". tags tags" ". health health" ". actions actions";
     align-items: start;
     gap: 5px;
     padding: 12px;
@@ -274,6 +289,7 @@ dialog::backdrop { background: #050b0cbd; }
   .endpoint { grid-area: endpoint; max-width: none; }
   .node-clash { grid-area: clash; }
   .node-tags { grid-area: tags; }
+  .node-health { grid-area: health; min-width: 0; }
   .node-actions { grid-area: actions; }
   .node-actions .row-actions { margin-left: -7px; }
   tbody tr:hover td, tbody tr.selected td { background: none; }

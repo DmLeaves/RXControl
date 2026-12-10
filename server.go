@@ -35,6 +35,7 @@ type app struct {
 	publicURL  string
 	sessionKey []byte
 	now        func() time.Time
+	healthWake chan struct{}
 }
 
 func newApp(s *store, publicURL string) (*app, error) {
@@ -42,7 +43,7 @@ func newApp(s *store, publicURL string) (*app, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	return &app{store: s, publicURL: publicURL, sessionKey: key, now: time.Now}, nil
+	return &app{store: s, publicURL: publicURL, sessionKey: key, now: time.Now, healthWake: make(chan struct{}, 1)}, nil
 }
 
 func (a *app) routes() http.Handler {
@@ -61,9 +62,14 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/authenticator/export", a.exportAuthenticator)
 	mux.HandleFunc("GET /api/nodes", a.requireAdmin(a.listNodes))
 	mux.HandleFunc("POST /api/nodes/import", a.requireAdmin(a.importNodes))
+	mux.HandleFunc("POST /api/nodes/register", a.registerNode)
 	mux.HandleFunc("POST /api/nodes/batch-rename", a.requireAdmin(a.batchRenameNodes))
 	mux.HandleFunc("PUT /api/nodes/{id}", a.requireAdmin(a.editNode))
 	mux.HandleFunc("DELETE /api/nodes/{id}", a.requireAdmin(a.deleteNode))
+	mux.HandleFunc("GET /api/node-settings", a.requireAdmin(a.getNodeSettings))
+	mux.HandleFunc("PUT /api/node-settings", a.requireAdmin(a.updateNodeSettings))
+	mux.HandleFunc("POST /api/node-settings/registration-token", a.requireAdmin(a.issueRegistrationToken))
+	mux.HandleFunc("DELETE /api/node-settings/registration-token", a.requireAdmin(a.revokeRegistrationToken))
 	mux.HandleFunc("GET /api/subscriptions", a.requireAdmin(a.listSubscriptions))
 	mux.HandleFunc("POST /api/subscriptions", a.requireAdmin(a.saveSubscription))
 	mux.HandleFunc("PUT /api/subscriptions/{id}", a.requireAdmin(a.saveSubscription))
@@ -254,14 +260,15 @@ func (a *app) importNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) listNodes(w http.ResponseWriter, r *http.Request) {
-	items, err := a.store.nodes(r.Context())
+	items, health, err := a.store.nodes(r.Context())
 	if err != nil {
 		serverError(w, err)
 		return
 	}
 	type nodeView struct {
 		nodeRecord
-		Clash bool `json:"clash"`
+		Clash  bool        `json:"clash"`
+		Health *nodeHealth `json:"health,omitempty"`
 	}
 	result := make([]nodeView, 0, len(items))
 	for _, item := range items {
@@ -272,7 +279,7 @@ func (a *app) listNodes(w http.ResponseWriter, r *http.Request) {
 			_, err = profile.Clash(item.Name)
 			clash = err == nil
 		}
-		result = append(result, nodeView{nodeRecord: item, Clash: clash})
+		result = append(result, nodeView{nodeRecord: item, Clash: clash, Health: health[item.ID]})
 	}
 	writeJSON(w, 200, result)
 }

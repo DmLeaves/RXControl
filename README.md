@@ -70,6 +70,35 @@ ssh -N -L 8080:127.0.0.1:8080 user@your-server
 
 订阅地址自带访问令牌，持有地址的人可以读取订阅中的节点凭据。发错地址时，可以重新生成令牌使旧地址失效。
 
+## 外部节点注册
+
+在后台「节点设置」生成注册令牌，将令牌交给需要上报节点的服务。上报端可以通过已有的 HTTPS 后台域名调用 `POST /api/nodes/register`。每次上报一条分享链接，使用 `Authorization: Bearer` 请求头提供令牌。每个节点应持续使用同一个 `nodeId`，取值为 1–120 个字符，区分大小写。
+
+```bash
+curl --request POST 'https://sub.example.com/api/nodes/register' \
+  --header "Authorization: Bearer ${RXCONTROL_REGISTRATION_TOKEN}" \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "nodeId": "edge-hk-01",
+    "uri": "trojan://example-secret@edge.example.net:443?sni=edge.example.net#edge-hk-01",
+    "tags": ["香港", "备用"]
+  }'
+```
+
+同一 `nodeId` 再次上报会更新原有节点的连接信息并保留后台显示名称。省略 `tags` 会保留现有标签，发送空数组可清空。首次上报的链接若与一条现有手动节点完全相同，会直接绑定该记录。
+
+新建节点返回 `201`，更新或绑定已有记录返回 `200`，响应包含节点库编号 `id` 和上报编号 `nodeId`。请求参数无效返回 `400`，令牌无效或已撤销返回 `401`，链接和已有节点冲突返回 `409`。从后台重新生成或撤销令牌后，旧令牌立即失效。
+
+## 节点监测
+
+在「节点设置」填写检测间隔和连续离线删除时长，单位为分钟。默认每轮结束 5 分钟后开始下一轮，自动删除默认为 0（关闭）。检测间隔设为 0 会暂停检测并清空离线计时。重新启动服务或保存检测设置时会发起新一轮检测。
+
+检测从 RXControl 所在服务器发起。常见 TCP 节点检查端口可达性，直连 Hysteria2 和 TUIC 检查 QUIC/TLS 握手。内网地址、保留地址和当前无法探测的传输会标记为「无法检测」，不参与自动删除。
+
+首次检测失败时开始离线计时，检测成功会清零。到达删除时长后，下一次检测仍失败才会删除。离线状态保留在订阅中，删除会从全部、按标签和指定节点的订阅移除该节点。客户端下次刷新原订阅地址时会收到更新。
+
+订阅最后一个节点被删除时，v2rayN 会把空订阅视为更新失败，可能需要在客户端清理旧节点。[v2rayN 订阅更新逻辑](https://github.com/2dust/v2rayN/blob/master/v2rayN/ServiceLib/Handler/SubscriptionHandler.cs#L910)
+
 ## 配置
 
 | 环境变量 | 默认值 | 用途 |

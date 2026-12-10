@@ -46,6 +46,16 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	monitorContext, stopMonitor := context.WithCancel(context.Background())
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		app.runHealthMonitor(monitorContext)
+	}()
+	defer func() {
+		stopMonitor()
+		<-monitorDone
+	}()
 	server := &http.Server{
 		Addr: addr, Handler: app.routes(),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,

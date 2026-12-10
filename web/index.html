@@ -46,6 +46,7 @@
       <nav aria-label="主菜单">
         <a class="nav-link" data-page="nodes" href="#nodes"><span class="nav-icon" aria-hidden="true">▦</span>节点池<span class="nav-count" id="nav-node-count">0</span></a>
         <a class="nav-link" data-page="subscriptions" href="#subscriptions"><span class="nav-icon" aria-hidden="true">⛓</span>订阅管理<span class="nav-count" id="nav-sub-count">0</span></a>
+        <a class="nav-link" data-page="node-settings" href="#node-settings"><span class="nav-icon" aria-hidden="true">⚙</span>节点设置</a>
       </nav>
       <div class="sidebar-actions">
         <button id="add-authenticator" class="button text-button" type="button">添加备用验证器</button>
@@ -75,6 +76,7 @@
               <select id="tag-filter" aria-label="按标签筛选"><option value="">全部标签</option></select>
             </div>
             <div class="selection-tools">
+              <button id="refresh-node-health" class="button text-button" type="button">刷新状态</button>
               <span id="selected-count" class="muted" aria-live="polite">已选 0 项</span>
               <button id="clear-selection" class="button text-button" type="button" hidden>清空</button>
               <button id="create-selected" class="button outlined" type="button" disabled>生成订阅</button>
@@ -84,7 +86,7 @@
             <table role="table">
               <thead><tr>
                 <th class="check-cell" scope="col"><label class="select-all-label"><input id="select-all" type="checkbox" aria-label="选中筛选出的节点"><span>全选筛选结果</span></label></th>
-                <th scope="col">节点</th><th scope="col">服务器</th><th scope="col">标签</th><th scope="col">Clash</th><th scope="col">操作</th>
+                <th scope="col">节点</th><th scope="col">服务器</th><th scope="col">标签</th><th scope="col">监测状态</th><th scope="col">Clash</th><th scope="col">操作</th>
               </tr></thead>
               <tbody id="node-rows"></tbody>
             </table>
@@ -107,6 +109,60 @@
           <span class="empty-icon" aria-hidden="true">⛓</span>
           <h2>还没有订阅链接</h2>
           <button id="subscription-empty-action" class="button outlined" type="button">新建订阅</button>
+        </div>
+      </section>
+
+      <section id="node-settings-view" aria-labelledby="node-settings-title" hidden>
+        <div class="page-header">
+          <h1 id="node-settings-title">节点设置</h1>
+          <button id="reload-node-settings" class="button outlined" type="button">刷新设置</button>
+        </div>
+        <p id="node-settings-error" class="feedback load-error" role="alert" hidden></p>
+        <div class="settings-panels">
+          <section class="panel settings-panel" aria-labelledby="monitor-title">
+            <div>
+              <h2 id="monitor-title">节点监测</h2>
+              <p class="muted settings-note">离线节点仍会出现在订阅中，删除后才会从订阅移除。自动删除默认关闭。</p>
+            </div>
+            <form id="monitor-form">
+              <fieldset id="monitor-controls" class="form-grid settings-fields" disabled>
+                <label class="field">检查间隔（分钟）<input name="intervalMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" required><small>设置为 0 会停用监测。</small></label>
+                <label class="field">连续离线多久后自动删除（分钟）<input name="deleteAfterMinutes" type="number" inputmode="numeric" min="0" max="525600" step="1" required><small>达到时长后，下次检测仍失败才删除。设为 0 会关闭。</small></label>
+                <div><button type="submit" class="button primary">保存监测设置</button></div>
+              </fieldset>
+            </form>
+          </section>
+          <section class="panel settings-panel" aria-labelledby="registration-title">
+            <div class="settings-heading"><h2 id="registration-title">节点登记令牌</h2><span id="registration-status" class="pill" hidden></span></div>
+            <p class="muted">令牌生成后只显示一次。轮换或撤销会让旧令牌失效，已登记的节点会保留。</p>
+            <div class="settings-actions">
+              <button id="generate-registration-token" class="button primary" type="button" disabled>生成令牌</button>
+              <button id="revoke-registration-token" class="button danger-text" type="button" hidden>撤销令牌</button>
+            </div>
+            <div id="registration-token-result" class="settings-result" hidden>
+              <label class="field" for="registration-token">请复制并保存新令牌</label>
+              <div class="settings-value">
+                <input id="registration-token" readonly autocomplete="off" spellcheck="false">
+                <button id="copy-registration-token" class="button outlined" type="button">复制令牌</button>
+              </div>
+            </div>
+            <div id="registration-usage" class="form-grid" hidden>
+              <div class="settings-result">
+                <label class="field" for="registration-url">登记地址</label>
+                <div class="settings-value">
+                  <input id="registration-url" readonly spellcheck="false">
+                  <button id="copy-registration-url" class="button outlined" type="button">复制地址</button>
+                </div>
+              </div>
+              <div class="registration-example">
+                <p class="muted">向登记地址发送 POST，使用固定的 <code>nodeId</code> 和完整的 <code>uri</code>。<code>tags</code> 可省略。</p>
+                <pre><code>Authorization: Bearer &lt;登记令牌&gt;
+Content-Type: application/json
+
+{"nodeId":"vps-01","uri":"hysteria2://…","tags":["VPS"]}</code></pre>
+              </div>
+            </div>
+          </section>
         </div>
       </section>
     </main>

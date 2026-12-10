@@ -83,6 +83,24 @@ func openStore(path string) (*store, error) {
 			position INTEGER NOT NULL, PRIMARY KEY(subscription_id,node_id)
 		);
 		CREATE INDEX IF NOT EXISTS subscription_nodes_node ON subscription_nodes(node_id);
+		CREATE TABLE IF NOT EXISTS node_registrations (
+			external_id TEXT PRIMARY KEY,
+			node_id INTEGER NOT NULL UNIQUE REFERENCES nodes(id) ON DELETE CASCADE
+		);
+		CREATE TABLE IF NOT EXISTS node_registration_policy (
+			id INTEGER PRIMARY KEY CHECK(id=1), token_hash TEXT NOT NULL DEFAULT ''
+		);
+		INSERT OR IGNORE INTO node_registration_policy(id) VALUES(1);
+		CREATE TABLE IF NOT EXISTS node_monitor_policy (
+			id INTEGER PRIMARY KEY CHECK(id=1), interval_minutes INTEGER NOT NULL DEFAULT 5,
+			delete_after_minutes INTEGER NOT NULL DEFAULT 0
+		);
+		INSERT OR IGNORE INTO node_monitor_policy(id) VALUES(1);
+		CREATE TABLE IF NOT EXISTS node_health (
+			node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+			status TEXT NOT NULL CHECK(status IN ('online','offline','unsupported')),
+			checked_at INTEGER NOT NULL, offline_since INTEGER, latency_ms INTEGER
+		);
 		CREATE TABLE IF NOT EXISTS administrator (
 			id INTEGER PRIMARY KEY CHECK(id=1), secret TEXT NOT NULL,
 			enrollment_key TEXT NOT NULL, fingerprint TEXT NOT NULL DEFAULT '',
@@ -128,12 +146,25 @@ func readNodes(rows *sql.Rows) ([]nodeRecord, error) {
 	return result, rows.Err()
 }
 
-func (s *store) nodes(ctx context.Context) ([]nodeRecord, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+nodeColumns+" FROM nodes n ORDER BY n.id")
+func (s *store) nodes(ctx context.Context) ([]nodeRecord, map[int64]*nodeHealth, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return readNodes(rows)
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, "SELECT "+nodeColumns+" FROM nodes n ORDER BY n.id")
+	if err != nil {
+		return nil, nil, err
+	}
+	nodes, err := readNodes(rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	health, err := readNodeHealth(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nodes, health, tx.Commit()
 }
 
 func (s *store) importNodes(ctx context.Context, items []node.Profile, tags []string) (int, error) {
