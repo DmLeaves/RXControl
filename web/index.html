@@ -58,7 +58,10 @@
       <section id="nodes-view" aria-labelledby="nodes-title">
         <div class="page-header">
           <h1 id="nodes-title">节点池</h1>
-          <button id="import-button" class="button primary" type="button"><span aria-hidden="true">＋</span> 导入节点</button>
+          <div class="page-actions">
+            <button id="batch-rename-button" class="button outlined" type="button" disabled>批量命名</button>
+            <button id="import-button" class="button primary" type="button"><span aria-hidden="true">＋</span> 导入节点</button>
+          </div>
         </div>
         <div class="metrics" aria-label="节点池概览">
           <div class="metric"><span class="metric-label">节点总数</span><strong id="node-count">0</strong></div>
@@ -135,6 +138,16 @@
       <p class="feedback" data-error role="alert" hidden></p>
       <div id="import-result" class="import-result" hidden><strong id="import-result-summary" role="status"></strong><ul id="import-rejected"></ul></div>
       <div class="dialog-actions"><button class="button" type="button" data-close>关闭</button><button type="submit" class="button primary">导入</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="batch-rename-dialog" class="wide-dialog" aria-labelledby="batch-rename-title">
+    <form id="batch-rename-form" class="form-grid">
+      <div class="dialog-heading"><h2 id="batch-rename-title">按标签批量命名</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <p id="batch-rename-summary" class="muted" role="status"></p>
+      <ul id="batch-rename-preview" class="rename-preview" aria-label="名称预览" hidden></ul>
+      <p class="feedback" data-error role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-close>取消</button><button id="batch-rename-apply" class="button primary" type="submit" hidden>应用命名</button></div>
     </form>
   </dialog>
 

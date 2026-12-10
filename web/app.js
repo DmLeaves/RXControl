@@ -4,6 +4,8 @@ const byId = id => document.getElementById(id);
 const workspace = byId("workspace");
 const loginView = byId("login-view");
 const importDialog = byId("import-dialog");
+const batchRenameDialog = byId("batch-rename-dialog");
+const batchRenameForm = byId("batch-rename-form");
 const nodeDialog = byId("node-dialog");
 const subscriptionDialog = byId("subscription-dialog");
 const confirmation = byId("confirm-dialog");
@@ -24,6 +26,7 @@ const schemes = {
 let editedNode;
 let editedSubscription;
 let pendingConfirmation;
+let pendingRename;
 let toastTimer;
 let fingerprint;
 let enrollmentKey;
@@ -248,6 +251,7 @@ function renderSelection() {
   byId("selected-count").textContent = `已选 ${state.selected.size} 项`;
   byId("clear-selection").hidden = !state.selected.size;
   byId("create-selected").disabled = !state.selected.size;
+  byId("batch-rename-button").disabled = !state.selected.size;
   const visible = filteredNodes();
   const visibleSelected = visible.filter(node => state.selected.has(node.id)).length;
   const selectAll = byId("select-all");
@@ -672,6 +676,51 @@ byId("create-selected").addEventListener("click", () => openSubscription(undefin
 byId("create-subscription").addEventListener("click", () => openSubscription());
 byId("subscription-empty-action").addEventListener("click", () => openSubscription());
 byId("import-button").addEventListener("click", openImport);
+byId("batch-rename-button").addEventListener("click", () => {
+  const nodeIds = [...state.selected];
+  const summary = byId("batch-rename-summary");
+  const preview = byId("batch-rename-preview");
+  const apply = byId("batch-rename-apply");
+  pendingRename = undefined;
+  summary.textContent = "正在生成名称预览…";
+  preview.replaceChildren();
+  preview.hidden = true;
+  apply.hidden = true;
+  batchRenameDialog.showModal();
+  runDialogAction(batchRenameForm, async () => {
+    const plan = await request("/nodes/batch-rename", "POST", { nodeIds });
+    const info = [`已选 ${nodeIds.length} 个`, `将改名 ${plan.changes.length} 个`];
+    if (plan.skipped) info.push(`跳过 ${plan.skipped} 个无标签节点`);
+    summary.textContent = info.join(" · ");
+    if (!plan.changes.length) return;
+    const entries = document.createDocumentFragment();
+    for (const change of plan.changes) {
+      const entry = element("li");
+      const arrow = element("span", "muted", "→");
+      arrow.setAttribute("aria-hidden", "true");
+      entry.append(element("span", "muted", change.from), arrow, element("strong", "", change.to));
+      entries.append(entry);
+    }
+    preview.replaceChildren(entries);
+    preview.hidden = false;
+    apply.hidden = false;
+    pendingRename = { nodeIds, revision: plan.revision };
+  });
+});
+batchRenameDialog.addEventListener("close", () => {
+  pendingRename = undefined;
+  byId("batch-rename-preview").replaceChildren();
+});
+batchRenameForm.addEventListener("submit", event => {
+  event.preventDefault();
+  if (!pendingRename) return;
+  runDialogAction(batchRenameForm, async () => {
+    const plan = await request("/nodes/batch-rename", "POST", pendingRename);
+    batchRenameDialog.close();
+    notify(`已批量命名 ${plan.changes.length} 个节点`);
+    await reload();
+  });
+});
 byId("node-empty-action").addEventListener("click", () => {
   if (!state.nodes.length) return openImport();
   byId("node-search").value = "";

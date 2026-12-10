@@ -218,6 +218,76 @@ func TestPersistentLoginLock(t *testing.T) {
 	verify.call("POST", "/api/login", validPayload, 200, nil)
 }
 
+func TestBatchRenameByTags(t *testing.T) {
+	f := startTestApp(t)
+	const endpoint = "/api/nodes/batch-rename"
+	f.call("POST", endpoint, map[string]any{"nodeIds": []int64{1}}, 401, nil)
+	f.enroll()
+	f.call("POST", "/api/nodes/import", map[string]any{
+		"text": "trojan://pass@one.example.org:443#First\ntrojan://pass@two.example.org:443#Second",
+		"tags": []string{"香港", "备用"},
+	}, 200, nil)
+	f.call("POST", "/api/nodes/import", map[string]any{
+		"text": "trojan://pass@three.example.org:443#香港-备用-01\ntrojan://pass@four.example.org:443#Untagged",
+	}, 200, nil)
+	var nodes []nodeRecord
+	f.call("GET", "/api/nodes", nil, 200, &nodes)
+	var subscription subscriptionView
+	f.call("POST", "/api/subscriptions", map[string]any{
+		"name": "备用节点", "mode": "tags", "tags": []string{"备用"},
+	}, 201, &subscription)
+	payload := map[string]any{"nodeIds": []int64{nodes[3].ID, nodes[1].ID, nodes[0].ID}}
+	var plan renamePlan
+	f.call("POST", endpoint, payload, 200, &plan)
+	want := []nodeRename{{nodes[0].ID, "First", "香港-备用-02"}, {nodes[1].ID, "Second", "香港-备用-03"}}
+	if !reflect.DeepEqual(plan.Changes, want) || plan.Skipped != 1 || plan.Revision == "" {
+		t.Fatalf("unexpected preview: %+v", plan)
+	}
+	first := fmt.Sprintf("/api/nodes/%d", nodes[0].ID)
+	f.call("GET", "/api/nodes", nil, 200, &nodes)
+	if nodes[0].Name != "First" || nodes[1].Name != "Second" {
+		t.Fatal("preview changed the stored names")
+	}
+	longTags := []string{strings.Repeat("北", 48), strings.Repeat("京", 48), strings.Repeat("点", 48)}
+	f.call("PUT", first, map[string]any{"name": "First", "tags": longTags}, 200, nil)
+	payload["revision"] = plan.Revision
+	f.call("POST", endpoint, payload, 409, nil)
+	f.call("GET", "/api/nodes", nil, 200, &nodes)
+	if nodes[1].Name != "Second" {
+		t.Fatal("stale preview partially renamed the selection")
+	}
+	delete(payload, "revision")
+	f.call("POST", endpoint, payload, 200, &plan)
+	if len(plan.Changes) != 2 || !validLabel(plan.Changes[0].To, 120) || plan.Changes[1].To != "香港-备用-02" {
+		t.Fatalf("unexpected refreshed preview: %+v", plan)
+	}
+	payload["revision"] = plan.Revision
+	f.call("POST", endpoint, payload, 200, nil)
+	f.call("GET", "/api/nodes", nil, 200, &nodes)
+	const renamedURI = "trojan://pass@two.example.org:443#%E9%A6%99%E6%B8%AF-%E5%A4%87%E7%94%A8-02"
+	if nodes[0].Name != plan.Changes[0].To || nodes[1].Name != plan.Changes[1].To || nodes[2].Name != "香港-备用-01" || nodes[3].Name != "Untagged" ||
+		!reflect.DeepEqual(nodes[0].Tags, longTags) || nodes[1].URI != renamedURI {
+		t.Fatalf("unexpected stored nodes after rename: %+v", nodes)
+	}
+	delete(payload, "revision")
+	f.call("POST", endpoint, payload, 200, &plan)
+	if len(plan.Changes) != 0 || plan.Skipped != 1 {
+		t.Fatalf("preview of the same selection should have no changes: %+v", plan)
+	}
+	for _, address := range []string{subscription.V2RayNURL, subscription.ShadowrocketURL} {
+		body := f.call("GET", address, nil, 200, nil).Body.String()
+		decoded, err := base64.StdEncoding.DecodeString(body)
+		if err != nil || string(decoded) != renamedURI {
+			t.Fatalf("subscription did not export the new name: %q (%v)", decoded, err)
+		}
+	}
+	var clash struct{ Proxies []map[string]any }
+	body := f.call("GET", subscription.ClashURL, nil, 200, nil).Body.Bytes()
+	if err := yaml.Unmarshal(body, &clash); err != nil || len(clash.Proxies) != 1 || clash.Proxies[0]["name"] != "香港-备用-02" {
+		t.Fatalf("Clash subscription did not export the new name: %+v (%v)", clash, err)
+	}
+}
+
 func TestSubscriptionsAndRotation(t *testing.T) {
 	f := startTestApp(t)
 	f.enroll()

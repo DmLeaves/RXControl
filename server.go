@@ -61,6 +61,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/authenticator/export", a.exportAuthenticator)
 	mux.HandleFunc("GET /api/nodes", a.requireAdmin(a.listNodes))
 	mux.HandleFunc("POST /api/nodes/import", a.requireAdmin(a.importNodes))
+	mux.HandleFunc("POST /api/nodes/batch-rename", a.requireAdmin(a.batchRenameNodes))
 	mux.HandleFunc("PUT /api/nodes/{id}", a.requireAdmin(a.editNode))
 	mux.HandleFunc("DELETE /api/nodes/{id}", a.requireAdmin(a.deleteNode))
 	mux.HandleFunc("GET /api/subscriptions", a.requireAdmin(a.listSubscriptions))
