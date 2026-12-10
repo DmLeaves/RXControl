@@ -19,6 +19,16 @@ CGO_ENABLED=0 go build -trimpath -o rxcontrol .
 ./rxcontrol
 ```
 
+在 systemd 服务器上安装后，任意目录都能运行 `rxcontrol`。
+
+```bash
+CGO_ENABLED=0 go build -trimpath -o rxcontrol .
+sudo ./install.sh ./rxcontrol
+rxcontrol
+```
+
+手动部署过的服务器可以运行 `sudo ./install.sh --register` 注册全局命令。全局的 `rxcontrol setup-code`、`rxcontrol status` 和 `rxcontrol unlock` 使用服务器的数据库。
+
 ## 绑定管理员
 
 1. 首次启动后，在另一个终端运行 `./rxcontrol setup-code` 查看一次性绑定密钥。从源码运行时可用 `go run . setup-code`。启动服务和运行命令时应指向同一个 `RXCONTROL_DATA_DIR`。
