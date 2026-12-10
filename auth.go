@@ -249,20 +249,41 @@ func (a *app) prepareEnrollment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "绑定密钥无效或已使用")
 		return
 	}
-	query := url.Values{"secret": {state.Secret}, "issuer": {"RXControl"}, "algorithm": {"SHA1"}, "digits": {"6"}, "period": {"30"}}
+	writeAuthenticatorProfile(w, state.Secret)
+}
+
+func writeAuthenticatorProfile(w http.ResponseWriter, secret string) {
+	query := url.Values{"secret": {secret}, "issuer": {"RXControl"}, "algorithm": {"SHA1"}, "digits": {"6"}, "period": {"30"}}
 	otpURL := (&url.URL{Scheme: "otpauth", Host: "totp", Path: "/RXControl:Administrator", RawQuery: query.Encode()}).String()
 	qr, err := qrcode.Encode(otpURL, qrcode.Medium, 224)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	if state.locked() {
-		writeError(w, 423, lockedMessage)
+	writeJSON(w, 200, map[string]string{
+		"secret": secret, "otpAuthURL": otpURL, "qrDataURL": "data:image/png;base64," + base64.StdEncoding.EncodeToString(qr),
+	})
+}
+
+func (a *app) exportAuthenticator(w http.ResponseWriter, r *http.Request) {
+	state, err := a.store.authState(r.Context())
+	if err != nil {
+		serverError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]string{
-		"secret": state.Secret, "otpAuthURL": otpURL, "qrDataURL": "data:image/png;base64," + base64.StdEncoding.EncodeToString(qr),
-	})
+	if !a.isAuthenticated(r, state) {
+		writeError(w, 401, "请先登录")
+		return
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if a.verifyOTP(w, r, state, browserFingerprint(r), body.Code, a.now(), http.StatusUnprocessableEntity) {
+		writeAuthenticatorProfile(w, state.Secret)
+	}
 }
 
 func (a *app) verifyLogin(w http.ResponseWriter, r *http.Request, enrolling bool) {
@@ -293,24 +314,37 @@ func (a *app) verifyLogin(w http.ResponseWriter, r *http.Request, enrolling bool
 		return
 	}
 	now := a.now()
-	step, valid := totpStep(state.Secret, strings.TrimSpace(body.Code), now)
+	nonce, err := randomToken(16)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if !a.verifyOTP(w, r, state, fingerprint, body.Code, now, http.StatusUnauthorized) {
+		return
+	}
+	claims := strconv.FormatInt(now.Add(sessionTTL).Unix(), 10) + "." + nonce
+	a.setSession(w, r, claims+"."+a.sessionSignature(claims, fingerprint, state.Secret), int(sessionTTL.Seconds()))
+	writeJSON(w, 200, map[string]bool{"authenticated": true})
+}
+
+func (a *app) verifyOTP(w http.ResponseWriter, r *http.Request, state authState, fingerprint, code string, now time.Time, invalidStatus int) bool {
+	if state.locked() {
+		writeError(w, 423, lockedMessage)
+		return false
+	}
+	step, valid := totpStep(state.Secret, strings.TrimSpace(code), now)
 	if !valid {
 		failures, err := a.store.failOTP(r.Context(), state)
 		if errors.Is(err, sql.ErrNoRows) {
-			writeError(w, 401, "绑定状态已变化，请刷新页面")
+			writeError(w, invalidStatus, "绑定状态已变化，请刷新页面")
 		} else if err != nil {
 			serverError(w, err)
 		} else if failures >= maxAuthFailures {
 			writeError(w, 423, lockedMessage)
 		} else {
-			writeError(w, 401, fmt.Sprintf("验证码无效或已过期，还可尝试 %d 次", maxAuthFailures-failures))
+			writeError(w, invalidStatus, fmt.Sprintf("验证码无效或已过期，还可尝试 %d 次", maxAuthFailures-failures))
 		}
-		return
-	}
-	nonce, err := randomToken(16)
-	if err != nil {
-		serverError(w, err)
-		return
+		return false
 	}
 	if err := a.store.consumeOTP(r.Context(), state, fingerprint, step); errors.Is(err, sql.ErrNoRows) {
 		current, statusErr := a.store.authState(r.Context())
@@ -319,16 +353,14 @@ func (a *app) verifyLogin(w http.ResponseWriter, r *http.Request, enrolling bool
 		} else if current.locked() {
 			writeError(w, 423, lockedMessage)
 		} else {
-			writeError(w, 401, "验证码已使用，请等待验证器刷新")
+			writeError(w, invalidStatus, "验证码已使用，请等待验证器刷新")
 		}
-		return
+		return false
 	} else if err != nil {
 		serverError(w, err)
-		return
+		return false
 	}
-	claims := strconv.FormatInt(now.Add(sessionTTL).Unix(), 10) + "." + nonce
-	a.setSession(w, r, claims+"."+a.sessionSignature(claims, fingerprint, state.Secret), int(sessionTTL.Seconds()))
-	writeJSON(w, 200, map[string]bool{"authenticated": true})
+	return true
 }
 
 func (a *app) logout(w http.ResponseWriter, r *http.Request) {

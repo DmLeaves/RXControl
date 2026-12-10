@@ -47,7 +47,10 @@
         <a class="nav-link" data-page="nodes" href="#nodes"><span class="nav-icon" aria-hidden="true">▦</span>节点池<span class="nav-count" id="nav-node-count">0</span></a>
         <a class="nav-link" data-page="subscriptions" href="#subscriptions"><span class="nav-icon" aria-hidden="true">⛓</span>订阅管理<span class="nav-count" id="nav-sub-count">0</span></a>
       </nav>
-      <button id="logout-button" class="button logout-button" type="button"><span aria-hidden="true">↪</span> 退出登录</button>
+      <div class="sidebar-actions">
+        <button id="add-authenticator" class="button text-button" type="button">添加备用验证器</button>
+        <button id="logout-button" class="button logout-button" type="button"><span aria-hidden="true">↪</span> 退出登录</button>
+      </div>
     </aside>
 
     <main class="content">
@@ -105,6 +108,24 @@
       </section>
     </main>
   </div>
+
+  <dialog id="backup-dialog" aria-labelledby="backup-title">
+    <div class="form-grid">
+      <div class="dialog-heading"><h2 id="backup-title">添加备用验证器</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <form id="backup-form" class="form-grid">
+        <label class="field">当前验证器验证码<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 位验证码" required></label>
+        <p class="muted">如果刚登录，请等验证码刷新后再输入。</p>
+        <p class="feedback" data-error role="alert" hidden></p>
+        <div class="dialog-actions"><button type="submit" class="button primary">显示二维码</button></div>
+      </form>
+      <section id="backup-profile" class="form-grid" hidden>
+        <p>用第二台手机扫码，或手动输入密钥并选择「基于时间」。</p>
+        <img id="backup-qr" class="enrollment-qr" width="184" height="184" alt="备用验证器二维码" hidden>
+        <label class="field">验证器密钥<input id="backup-secret" readonly spellcheck="false" autocomplete="off"></label>
+        <div class="dialog-actions"><button id="copy-backup-key" class="button outlined" type="button">复制密钥</button><button class="button primary" type="button" data-close>完成</button></div>
+      </section>
+    </div>
+  </dialog>
 
   <dialog id="import-dialog" aria-labelledby="import-title">
     <form id="import-form" class="form-grid">

@@ -123,6 +123,39 @@ func TestBrowserBoundTOTP(t *testing.T) {
 	}
 }
 
+func TestBackupAuthenticatorRequiresFreshCodeAndBoundBrowser(t *testing.T) {
+	f := startTestApp(t)
+	const endpoint = "/api/authenticator/export"
+	f.call("POST", endpoint, map[string]string{"code": "000000"}, 401, nil)
+	used := f.enroll()
+	f.call("POST", endpoint, map[string]string{"code": used}, 422, nil)
+	state, err := f.app.store.authState(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(state.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := f.app.now().Add(time.Minute)
+	f.app.now = func() time.Time { return now }
+	code := totpCode(key, now.Unix()/30)
+	payload := map[string]string{"code": code}
+	other := &appTest{T: t, app: f.app, handler: f.handler, fingerprint: strings.Repeat("ab", 32), cookie: f.cookie}
+	other.call("POST", endpoint, payload, 401, nil)
+	var profile map[string]string
+	r := f.call("POST", endpoint, payload, 200, &profile)
+	if profile["secret"] != state.Secret || !strings.Contains(profile["otpAuthURL"], "secret="+state.Secret) ||
+		!strings.HasPrefix(profile["qrDataURL"], "data:image/png;base64,") || r.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("expected the existing authenticator profile in an uncached response")
+	}
+	f.call("POST", endpoint, payload, 422, nil)
+	current, err := f.app.store.authState(context.Background())
+	if err != nil || current != state {
+		t.Fatal("export must keep the existing secret and browser binding")
+	}
+}
+
 func TestTOTPReference(t *testing.T) {
 	// RFC 6238 SHA-1 vector at Unix time 59, reduced to six digits.
 	const reference = "12345678901234567890"

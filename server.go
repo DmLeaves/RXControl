@@ -58,6 +58,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/enroll", func(w http.ResponseWriter, r *http.Request) { a.verifyLogin(w, r, true) })
 	mux.HandleFunc("POST /api/login", func(w http.ResponseWriter, r *http.Request) { a.verifyLogin(w, r, false) })
 	mux.HandleFunc("POST /api/logout", a.logout)
+	mux.HandleFunc("POST /api/authenticator/export", a.exportAuthenticator)
 	mux.HandleFunc("GET /api/nodes", a.requireAdmin(a.listNodes))
 	mux.HandleFunc("POST /api/nodes/import", a.requireAdmin(a.importNodes))
 	mux.HandleFunc("PUT /api/nodes/{id}", a.requireAdmin(a.editNode))

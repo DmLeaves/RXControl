@@ -81,7 +81,8 @@ button:disabled, input:disabled { cursor: default; opacity: .55; }
 .nav-link[aria-current=page] { color: var(--accent); background: #1d302a; border-color: #365044; }
 .nav-icon { font-size: 17px; text-align: center; line-height: 1; }
 .nav-count { font-size: 12px; font-variant-numeric: tabular-nums; }
-.sidebar .logout-button { margin-top: auto; justify-content: flex-start; color: var(--muted); }
+.sidebar-actions { margin-top: auto; display: grid; gap: 4px; }
+.sidebar-actions .button { justify-content: flex-start; color: var(--muted); }
 
 .content { width: min(100%, 1410px); padding: 42px clamp(24px, 4vw, 58px) 70px; }
 .page-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 28px; }
@@ -234,7 +235,8 @@ dialog::backdrop { background: #050b0cbd; }
   .shell { display: block; }
   .sidebar { position: static; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; height: auto; padding: 13px 14px 8px; border-right: 0; border-bottom: 1px solid var(--line); }
   .sidebar .brand { margin: 0; }
-  .sidebar .logout-button { grid-column: 2; grid-row: 1; align-self: center; margin: 0; }
+  .sidebar-actions { grid-column: 2; grid-row: 1; align-self: center; margin: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; }
+  .sidebar-actions .button { padding-inline: 5px; }
   .sidebar nav { grid-column: 1 / -1; display: flex; }
   .nav-link { min-width: 0; min-height: 37px; }
   .content { padding: 25px 14px 42px; }

@@ -7,6 +7,8 @@ const importDialog = byId("import-dialog");
 const nodeDialog = byId("node-dialog");
 const subscriptionDialog = byId("subscription-dialog");
 const confirmation = byId("confirm-dialog");
+const backupDialog = byId("backup-dialog");
+const backupForm = byId("backup-form");
 const subscriptionForm = byId("subscription-form");
 const state = {
   nodes: [],
@@ -119,6 +121,15 @@ function clearEnrollment() {
   qr.removeAttribute("src");
   qr.hidden = true;
   byId("enrollment-secret").value = "";
+}
+
+function showAuthenticatorProfile(profile, qr, secretField) {
+  if (typeof profile?.secret !== "string" || !profile.secret) throw new Error("验证器信息不完整。");
+  if (typeof profile.qrDataURL === "string" && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(profile.qrDataURL)) {
+    qr.src = profile.qrDataURL;
+    qr.hidden = false;
+  }
+  secretField.value = profile.secret;
 }
 
 function showEnrollmentKey() {
@@ -529,6 +540,47 @@ for (const dialog of document.querySelectorAll("dialog")) {
   });
 }
 byId("copy-dialog").addEventListener("close", () => { byId("manual-copy").value = ""; });
+backupDialog.addEventListener("close", () => {
+  backupForm.reset();
+  byId("backup-profile").hidden = true;
+  byId("backup-secret").value = "";
+  byId("backup-qr").removeAttribute("src");
+  byId("backup-qr").hidden = true;
+});
+
+byId("add-authenticator").addEventListener("click", () => {
+  if (backupForm.getAttribute("aria-busy") === "true") return;
+  backupForm.hidden = false;
+  feedback(backupForm.querySelector("[data-error]"));
+  backupDialog.showModal();
+  backupForm.elements.code.focus();
+});
+
+backupForm.addEventListener("submit", event => {
+  event.preventDefault();
+  runDialogAction(backupForm, async () => {
+    const profile = await request("/authenticator/export", "POST", { code: backupForm.elements.code.value });
+    if (!backupDialog.open) return;
+    showAuthenticatorProfile(profile, byId("backup-qr"), byId("backup-secret"));
+    backupForm.reset();
+    backupForm.hidden = true;
+    byId("backup-profile").hidden = false;
+    byId("copy-backup-key").focus();
+  });
+});
+
+byId("copy-backup-key").addEventListener("click", async () => {
+  const field = byId("backup-secret");
+  if (!field.value) return;
+  try {
+    await navigator.clipboard.writeText(field.value);
+    notify("验证器密钥已复制");
+  } catch {
+    field.focus();
+    field.select();
+    notify("请手动复制已选中的密钥。");
+  }
+});
 
 async function submitAuthentication(event, run) {
   event.preventDefault();
@@ -557,16 +609,10 @@ byId("enrollment-key-form").addEventListener("submit", event => {
   submitAuthentication(event, async form => {
     const key = form.elements.key.value.trim();
     const profile = await request("/enroll/prepare", "POST", { key });
-    if (typeof profile?.secret !== "string" || !profile.secret) throw new Error("认证器绑定信息不完整。");
+    showAuthenticatorProfile(profile, byId("enrollment-qr"), byId("enrollment-secret"));
     enrollmentKey = key;
     form.reset();
     form.hidden = true;
-    const qr = byId("enrollment-qr");
-    if (typeof profile.qrDataURL === "string" && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(profile.qrDataURL)) {
-      qr.src = profile.qrDataURL;
-      qr.hidden = false;
-    }
-    byId("enrollment-secret").value = profile.secret;
     byId("enrollment-code-form").hidden = false;
     byId("enrollment-code").focus();
   });
