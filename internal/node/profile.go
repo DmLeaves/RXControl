@@ -293,7 +293,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// Share preserves the imported URI for v2rayN and applies a new alias on request.
+// Share preserves the imported URI and applies a new alias on request.
 func (p Profile) Share(name string) string {
 	if name == "" || name == p.Name {
 		return p.URI

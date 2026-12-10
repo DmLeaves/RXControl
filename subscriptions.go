@@ -14,21 +14,23 @@ import (
 )
 
 type subscriptionView struct {
-	ID        int64    `json:"id"`
-	Name      string   `json:"name"`
-	Mode      string   `json:"mode"`
-	NodeIDs   []int64  `json:"nodeIds"`
-	Tags      []string `json:"tags"`
-	V2RayNURL string   `json:"v2raynURL"`
-	ClashURL  string   `json:"clashURL"`
-	CreatedAt string   `json:"createdAt"`
+	ID              int64    `json:"id"`
+	Name            string   `json:"name"`
+	Mode            string   `json:"mode"`
+	NodeIDs         []int64  `json:"nodeIds"`
+	Tags            []string `json:"tags"`
+	V2RayNURL       string   `json:"v2raynURL"`
+	ClashURL        string   `json:"clashURL"`
+	ShadowrocketURL string   `json:"shadowrocketURL"`
+	CreatedAt       string   `json:"createdAt"`
 }
 
 func (a *app) subscriptionView(item subscription) subscriptionView {
 	prefix := a.publicURL + "/s/" + item.Token + "/"
 	return subscriptionView{
 		ID: item.ID, Name: item.Name, Mode: item.Mode, NodeIDs: item.NodeIDs, Tags: item.Tags,
-		V2RayNURL: prefix + "v2rayn", ClashURL: prefix + "clash.yaml", CreatedAt: item.CreatedAt,
+		V2RayNURL: prefix + "v2rayn", ClashURL: prefix + "clash.yaml",
+		ShadowrocketURL: prefix + "shadowrocket", CreatedAt: item.CreatedAt,
 	}
 }
 
@@ -153,7 +155,13 @@ func (a *app) rotateSubscription(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) getFeed(w http.ResponseWriter, r *http.Request) {
 	token, format := r.PathValue("token"), r.PathValue("format")
-	if len(token) != base64.RawURLEncoding.EncodedLen(32) || (format != "v2rayn" && format != "clash.yaml") {
+	switch format {
+	case "v2rayn", "clash.yaml", "shadowrocket":
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if len(token) != base64.RawURLEncoding.EncodedLen(32) {
 		http.NotFound(w, r)
 		return
 	}
@@ -170,7 +178,7 @@ func (a *app) getFeed(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	if format == "v2rayn" {
+	if format != "clash.yaml" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-RXControl-Nodes", strconv.Itoa(len(nodes)))
 		lines := make([]string, 0, len(nodes))

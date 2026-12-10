@@ -261,10 +261,18 @@ func TestSubscriptionsAndRotation(t *testing.T) {
 	unauth := &appTest{T: t, app: f.app, handler: f.handler}
 	checkLinks := func(view subscriptionView, want ...string) {
 		t.Helper()
-		data := unauth.call("GET", view.V2RayNURL, nil, 200, nil).Body
-		raw, err := base64.StdEncoding.DecodeString(data.String())
-		if err != nil || string(raw) != strings.Join(want, "\n") {
-			t.Fatalf("unexpected subscription body: %q (%v)", raw, err)
+		if !strings.HasSuffix(view.ShadowrocketURL, "/shadowrocket") || !strings.HasSuffix(view.V2RayNURL, "/v2rayn") {
+			t.Fatal("share clients must have distinct subscription addresses")
+		}
+		for _, address := range []string{view.V2RayNURL, view.ShadowrocketURL} {
+			response := unauth.call("GET", address, nil, 200, nil)
+			raw, err := base64.StdEncoding.DecodeString(response.Body.String())
+			if err != nil || string(raw) != strings.Join(want, "\n") {
+				t.Fatalf("unexpected subscription body: %q (%v)", raw, err)
+			}
+			if response.Header().Get("Content-Type") != "text/plain; charset=utf-8" || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("unexpected subscription headers: %v", response.Header())
+			}
 		}
 	}
 	checkLinks(selected, v, h)
@@ -294,9 +302,16 @@ func TestSubscriptionsAndRotation(t *testing.T) {
 	checkLinks(selected, h)
 	var rotated subscriptionView
 	f.call("POST", fmt.Sprintf("/api/subscriptions/%d/rotate", selected.ID), struct{}{}, 200, &rotated)
-	unauth.call("GET", selected.V2RayNURL, nil, 404, nil)
+	for _, address := range []string{selected.V2RayNURL, selected.ClashURL, selected.ShadowrocketURL} {
+		unauth.call("GET", address, nil, 404, nil)
+	}
 	checkLinks(rotated, h)
+	unauth.call("GET", rotated.ClashURL, nil, 200, nil)
 	if !reflect.DeepEqual(rotated.NodeIDs, []int64{nodes[0].ID}) {
 		t.Fatal("deleted node must be removed from stored selections")
+	}
+	f.call("DELETE", fmt.Sprintf("/api/subscriptions/%d", rotated.ID), nil, 200, nil)
+	for _, address := range []string{rotated.V2RayNURL, rotated.ClashURL, rotated.ShadowrocketURL} {
+		unauth.call("GET", address, nil, 404, nil)
 	}
 }

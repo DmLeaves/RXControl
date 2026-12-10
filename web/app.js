@@ -344,22 +344,24 @@ function renderSubscriptionList() {
       card.append(labels);
     }
     const actions = element("div", "subscription-actions");
-    const v2rayn = button("复制 v2rayN 链接", "outlined", () => copySubscriptionURL(subscription.v2raynURL, "v2rayN"));
-    const clash = button("复制 Clash 链接", "outlined", () => copySubscriptionURL(subscription.clashURL, "Clash"));
-    v2rayn.disabled = !subscription.v2raynURL;
-    clash.disabled = !subscription.clashURL;
-    actions.append(v2rayn, clash);
+    for (const [client, url] of [
+      ["小火箭", subscription.shadowrocketURL],
+      ["Clash", subscription.clashURL],
+      ["v2rayN", subscription.v2raynURL],
+    ]) {
+      const copyButton = button(`复制 ${client} 链接`, "outlined", () => copySubscriptionURL(url, client));
+      copyButton.disabled = !url;
+      actions.append(copyButton);
+    }
     const management = element("div", "subscription-management");
     management.append(
       button("编辑", "compact", () => openSubscription(subscription)),
-      button("重置链接", "compact", () => openConfirmation("重置订阅链接", `重置「${subscription.name}」后，两个旧订阅地址都会失效。`, "重置链接", async () => {
-        await request(`/subscriptions/${subscription.id}/rotate`, "POST", {});
-        subscription.v2raynURL = "";
-        subscription.clashURL = "";
+      button("重置链接", "compact", () => openConfirmation("重置订阅链接", `重置「${subscription.name}」后，所有旧订阅地址都会失效。`, "重置链接", async () => {
+        Object.assign(subscription, await request(`/subscriptions/${subscription.id}/rotate`, "POST", {}));
         renderSubscriptionList();
         return "订阅链接已重置";
       })),
-      button("删除", "compact danger-text", () => openConfirmation("删除订阅", `删除「${subscription.name}」后，两个订阅地址都会失效。`, "删除", async () => {
+      button("删除", "compact danger-text", () => openConfirmation("删除订阅", `删除「${subscription.name}」后，所有订阅地址都会失效。`, "删除", async () => {
         await request(`/subscriptions/${subscription.id}`, "DELETE");
         state.subscriptions = state.subscriptions.filter(item => item.id !== subscription.id);
         render();
