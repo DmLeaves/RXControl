@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"embed"
 	"encoding/base64"
@@ -32,23 +31,19 @@ const (
 )
 
 type app struct {
-	store      *store
-	publicURL  string
-	sessionKey []byte
-	now        func() time.Time
-	healthWake chan struct{}
-	tagTester  nodeTagTester
+	store          *store
+	publicURL      string
+	clientIPHeader string
+	now            func() time.Time
+	healthWake     chan struct{}
+	tagTester      nodeTagTester
 }
 
-func newApp(s *store, publicURL string) (*app, error) {
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
+func newApp(s *store, publicURL string) *app {
 	return &app{
-		store: s, publicURL: publicURL, sessionKey: key, now: time.Now, healthWake: make(chan struct{}, 1),
+		store: s, publicURL: publicURL, now: time.Now, healthWake: make(chan struct{}, 1),
 		tagTester: nodeTagTester{ctx: context.Background(), probe: node.Profile.ProbeWithAddress, lookup: lookupNodeGeo},
-	}, nil
+	}
 }
 
 func (a *app) routes() http.Handler {
@@ -63,7 +58,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/enroll/prepare", a.prepareEnrollment)
 	mux.HandleFunc("POST /api/enroll", func(w http.ResponseWriter, r *http.Request) { a.verifyLogin(w, r, true) })
 	mux.HandleFunc("POST /api/login", func(w http.ResponseWriter, r *http.Request) { a.verifyLogin(w, r, false) })
-	mux.HandleFunc("POST /api/logout", a.logout)
+	mux.HandleFunc("POST /api/logout", a.requireAdmin(a.logout))
 	mux.HandleFunc("POST /api/authenticator/export", a.exportAuthenticator)
 	mux.HandleFunc("GET /api/nodes", a.requireAdmin(a.listNodes))
 	mux.HandleFunc("POST /api/nodes/import", a.requireAdmin(a.importNodes))

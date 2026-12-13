@@ -23,6 +23,7 @@ type appTest struct {
 	handler     http.Handler
 	fingerprint string
 	cookie      *http.Cookie
+	remoteAddr  string
 }
 
 func startTestApp(t *testing.T) *appTest {
@@ -35,10 +36,7 @@ func startTestApp(t *testing.T) *appTest {
 	if err := s.initAuth(); err != nil {
 		t.Fatal(err)
 	}
-	instance, err := newApp(s, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	instance := newApp(s, "")
 	instance.now = func() time.Time { return time.Unix(1690000010, 0) }
 	return &appTest{T: t, app: instance, handler: instance.routes(), fingerprint: strings.Repeat("1a", 32)}
 }
@@ -54,6 +52,9 @@ func (f *appTest) call(method, path string, payload any, expected int, result an
 		body.Reset(string(data))
 	}
 	req := httptest.NewRequest(method, path, &body)
+	if f.remoteAddr != "" {
+		req.RemoteAddr = f.remoteAddr
+	}
 	req.Header.Set(fingerprintHeader, f.fingerprint)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -198,10 +199,7 @@ func TestPersistentLoginLock(t *testing.T) {
 	f.call("POST", "/api/login", wrongPayload, 423, nil)
 	f.call("GET", "/api/nodes", nil, 200, nil)
 
-	restarted, err := newApp(f.app.store, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := newApp(f.app.store, "")
 	now = now.Add(60 * time.Second)
 	restarted.now = func() time.Time { return now }
 	verify := &appTest{T: t, app: restarted, handler: restarted.routes(), fingerprint: f.fingerprint}

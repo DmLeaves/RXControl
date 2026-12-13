@@ -125,6 +125,9 @@ func openStore(path string) (*store, error) {
 		CREATE TABLE IF NOT EXISTS login_guard (
 			id INTEGER PRIMARY KEY CHECK(id=1), failures INTEGER NOT NULL DEFAULT 0
 		);
+		CREATE TABLE IF NOT EXISTS trusted_browsers (
+			id TEXT PRIMARY KEY, vector BLOB NOT NULL
+		);
 		INSERT OR IGNORE INTO login_guard(id) VALUES(1);
 	`)
 	if err != nil {

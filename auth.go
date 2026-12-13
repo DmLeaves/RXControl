@@ -26,6 +26,7 @@ import (
 const (
 	fingerprintHeader = "X-RXControl-Fingerprint"
 	sessionCookie     = "rxcontrol_session"
+	loggedOutSession  = "logged-out"
 	sessionTTL        = 12 * time.Hour
 	maxAuthFailures   = 10
 	lockedMessage     = "登录入口已封锁，请在服务器运行 ./manage.sh unlock 手动解锁"
@@ -75,6 +76,9 @@ func (s *store) resetAuth(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, "UPDATE login_guard SET failures=0 WHERE id=1"); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM trusted_browsers"); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -100,7 +104,7 @@ func (s *store) failOTP(ctx context.Context, state authState) (int, error) {
 }
 
 // Consuming the timestep in SQL makes concurrent verification and auth reset atomic.
-func (s *store) consumeOTP(ctx context.Context, state authState, fingerprint string, step int64) error {
+func (s *store) consumeOTP(ctx context.Context, state authState, profile *browserProfile, step int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -116,14 +120,19 @@ func (s *store) consumeOTP(ctx context.Context, state authState, fingerprint str
 	if state.EnrollmentKey != "" {
 		err = oneRow(tx.ExecContext(ctx, `UPDATE administrator
 			SET fingerprint=?,enrollment_key='',last_step=? WHERE id=1 AND secret=? AND enrollment_key=?`,
-			fingerprint, step, state.Secret, state.EnrollmentKey))
+			profile.id, step, state.Secret, state.EnrollmentKey))
 	} else {
 		err = oneRow(tx.ExecContext(ctx, `UPDATE administrator SET last_step=?
-			WHERE id=1 AND secret=? AND fingerprint=? AND last_step<?`,
-			step, state.Secret, fingerprint, step))
+			WHERE id=1 AND secret=? AND enrollment_key='' AND last_step<?`,
+			step, state.Secret, step))
 	}
 	if err != nil {
 		return err
+	}
+	if profile != nil && !profile.legacy {
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO trusted_browsers(id,vector) VALUES(?,?)", profile.id, profile.bytes()); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE login_guard SET failures=0 WHERE id=1"); err != nil {
 		return err
@@ -172,28 +181,33 @@ func totpStep(secret, code string, now time.Time) (int64, bool) {
 	return 0, false
 }
 
-func (a *app) sessionSignature(claims, fingerprint, secret string) string {
-	h := hmac.New(sha256.New, a.sessionKey)
-	h.Write([]byte(claims + "." + fingerprint + "." + secret))
+func sessionSignature(claims, secret string) string {
+	h := hmac.New(sha256.New, []byte(secret))
+	h.Write([]byte("rxcontrol-session-v2." + claims))
 	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }
 
-func (a *app) isAuthenticated(r *http.Request, state authState) bool {
+func (a *app) isAuthenticated(r *http.Request, state authState, profile browserProfile) (bool, error) {
 	cookie, err := r.Cookie(sessionCookie)
-	fingerprint := browserFingerprint(r)
-	if err != nil || fingerprint == "" || !hmac.Equal([]byte(fingerprint), []byte(state.Fingerprint)) {
-		return false
+	if err != nil || profile.id == "" || state.EnrollmentKey != "" {
+		return false, nil
 	}
 	parts := strings.Split(cookie.Value, ".")
-	if len(parts) != 3 {
-		return false
+	if len(parts) != 4 || len(parts[2]) != 2*sha256.Size {
+		return false, nil
 	}
 	expiration, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || a.now().Unix() >= expiration {
-		return false
+		return false, nil
 	}
-	signature := a.sessionSignature(parts[0]+"."+parts[1], fingerprint, state.Secret)
-	return hmac.Equal([]byte(signature), []byte(parts[2]))
+	signature := sessionSignature(strings.Join(parts[:3], "."), state.Secret)
+	if !hmac.Equal([]byte(signature), []byte(parts[3])) {
+		return false, nil
+	}
+	if profile.legacy {
+		return parts[2] == state.Fingerprint && parts[2] == profile.id, nil
+	}
+	return a.store.matchesBrowser(r.Context(), parts[2], profile)
 }
 
 func (a *app) setSession(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
@@ -203,14 +217,43 @@ func (a *app) setSession(w http.ResponseWriter, r *http.Request, value string, m
 	})
 }
 
+func (a *app) issueSession(w http.ResponseWriter, r *http.Request, state authState, profileID, nonce string) {
+	claims := strconv.FormatInt(a.now().Add(sessionTTL).Unix(), 10) + "." + nonce + "." + profileID
+	a.setSession(w, r, claims+"."+sessionSignature(claims, state.Secret), int(sessionTTL.Seconds()))
+}
+
 func (a *app) sessionStatus(w http.ResponseWriter, r *http.Request) {
 	state, err := a.store.authState(r.Context())
 	if err != nil {
 		serverError(w, err)
 		return
 	}
+	profile, valid := a.browserProfile(r, state.Secret)
+	authenticated, err := a.isAuthenticated(r, state, profile)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	previous, _ := r.Cookie(sessionCookie)
+	if !authenticated && valid && !profile.legacy && state.EnrollmentKey == "" && !state.locked() &&
+		(previous == nil || previous.Value != loggedOutSession) {
+		id, score, err := a.store.bestBrowserMatch(r.Context(), profile)
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		if score >= fullTrust {
+			nonce, err := randomToken(16)
+			if err != nil {
+				serverError(w, err)
+				return
+			}
+			a.issueSession(w, r, state, id, nonce)
+			authenticated = true
+		}
+	}
 	writeJSON(w, 200, map[string]bool{
-		"authenticated": a.isAuthenticated(r, state), "enrollmentRequired": state.EnrollmentKey != "", "locked": state.locked(),
+		"authenticated": authenticated, "enrollmentRequired": state.EnrollmentKey != "", "locked": state.locked(),
 	})
 }
 
@@ -221,7 +264,13 @@ func (a *app) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			serverError(w, err)
 			return
 		}
-		if !a.isAuthenticated(r, state) {
+		profile, _ := a.browserProfile(r, state.Secret)
+		authenticated, err := a.isAuthenticated(r, state, profile)
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		if !authenticated {
 			writeError(w, 401, "请先登录")
 			return
 		}
@@ -245,7 +294,7 @@ func (a *app) prepareEnrollment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 423, lockedMessage)
 		return
 	}
-	if browserFingerprint(r) == "" || state.EnrollmentKey == "" || !hmac.Equal([]byte(strings.TrimSpace(body.Key)), []byte(state.EnrollmentKey)) {
+	if _, valid := a.browserProfile(r, state.Secret); !valid || state.EnrollmentKey == "" || !hmac.Equal([]byte(strings.TrimSpace(body.Key)), []byte(state.EnrollmentKey)) {
 		writeError(w, 401, "绑定密钥无效或已使用")
 		return
 	}
@@ -271,7 +320,13 @@ func (a *app) exportAuthenticator(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	if !a.isAuthenticated(r, state) {
+	profile, _ := a.browserProfile(r, state.Secret)
+	authenticated, err := a.isAuthenticated(r, state, profile)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if !authenticated {
 		writeError(w, 401, "请先登录")
 		return
 	}
@@ -281,7 +336,7 @@ func (a *app) exportAuthenticator(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if a.verifyOTP(w, r, state, browserFingerprint(r), body.Code, a.now(), http.StatusUnprocessableEntity) {
+	if a.verifyOTP(w, r, state, nil, body.Code, a.now(), http.StatusUnprocessableEntity) {
 		writeAuthenticatorProfile(w, state.Secret)
 	}
 }
@@ -299,8 +354,8 @@ func (a *app) verifyLogin(w http.ResponseWriter, r *http.Request, enrolling bool
 		serverError(w, err)
 		return
 	}
-	fingerprint := browserFingerprint(r)
-	if fingerprint == "" {
+	profile, valid := a.browserProfile(r, state.Secret)
+	if !valid {
 		writeError(w, 400, "无法读取浏览器指纹，请通过 HTTPS 或本机地址访问")
 		return
 	}
@@ -309,8 +364,8 @@ func (a *app) verifyLogin(w http.ResponseWriter, r *http.Request, enrolling bool
 			writeError(w, 401, "绑定密钥无效或已使用")
 			return
 		}
-	} else if state.EnrollmentKey != "" || !hmac.Equal([]byte(fingerprint), []byte(state.Fingerprint)) {
-		writeError(w, 401, "当前浏览器尚未绑定")
+	} else if state.EnrollmentKey != "" || (profile.legacy && profile.id != state.Fingerprint) {
+		writeError(w, 401, "请刷新页面，或先完成验证器设置")
 		return
 	}
 	now := a.now()
@@ -319,15 +374,14 @@ func (a *app) verifyLogin(w http.ResponseWriter, r *http.Request, enrolling bool
 		serverError(w, err)
 		return
 	}
-	if !a.verifyOTP(w, r, state, fingerprint, body.Code, now, http.StatusUnauthorized) {
+	if !a.verifyOTP(w, r, state, &profile, body.Code, now, http.StatusUnauthorized) {
 		return
 	}
-	claims := strconv.FormatInt(now.Add(sessionTTL).Unix(), 10) + "." + nonce
-	a.setSession(w, r, claims+"."+a.sessionSignature(claims, fingerprint, state.Secret), int(sessionTTL.Seconds()))
+	a.issueSession(w, r, state, profile.id, nonce)
 	writeJSON(w, 200, map[string]bool{"authenticated": true})
 }
 
-func (a *app) verifyOTP(w http.ResponseWriter, r *http.Request, state authState, fingerprint, code string, now time.Time, invalidStatus int) bool {
+func (a *app) verifyOTP(w http.ResponseWriter, r *http.Request, state authState, profile *browserProfile, code string, now time.Time, invalidStatus int) bool {
 	if state.locked() {
 		writeError(w, 423, lockedMessage)
 		return false
@@ -346,7 +400,7 @@ func (a *app) verifyOTP(w http.ResponseWriter, r *http.Request, state authState,
 		}
 		return false
 	}
-	if err := a.store.consumeOTP(r.Context(), state, fingerprint, step); errors.Is(err, sql.ErrNoRows) {
+	if err := a.store.consumeOTP(r.Context(), state, profile, step); errors.Is(err, sql.ErrNoRows) {
 		current, statusErr := a.store.authState(r.Context())
 		if statusErr != nil {
 			serverError(w, statusErr)
@@ -364,6 +418,6 @@ func (a *app) verifyOTP(w http.ResponseWriter, r *http.Request, state authState,
 }
 
 func (a *app) logout(w http.ResponseWriter, r *http.Request) {
-	a.setSession(w, r, "", -1)
+	a.setSession(w, r, loggedOutSession, 365*24*60*60)
 	writeJSON(w, 200, map[string]bool{"authenticated": false})
 }

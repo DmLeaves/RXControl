@@ -42,10 +42,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	app, err := newApp(store, publicURL)
-	if err != nil {
-		return err
-	}
+	app := newApp(store, publicURL)
+	app.clientIPHeader = strings.TrimSpace(os.Getenv("RXCONTROL_CLIENT_IP_HEADER"))
 	monitorContext, stopMonitor := context.WithCancel(context.Background())
 	app.tagTester.ctx = monitorContext
 	monitorDone := make(chan struct{})

@@ -19,6 +19,7 @@
       <h1 id="login-title">登录管理后台</h1>
       <form id="login-form" class="form-grid">
         <label class="field">认证器验证码<input id="login-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 位验证码" required></label>
+        <p class="muted">验证成功后会记住当前浏览器的特征。</p>
         <button type="submit" class="button primary">登录</button>
       </form>
       <form id="enrollment-key-form" class="form-grid" hidden>
@@ -44,9 +45,9 @@
     <aside class="sidebar">
       <a class="brand" href="#nodes"><span class="brand-icon" aria-hidden="true">RX</span><span>RXControl</span></a>
       <nav aria-label="主菜单">
-        <a class="nav-link" data-page="nodes" href="#nodes"><span class="nav-icon" aria-hidden="true">▦</span>节点池<span class="nav-count" id="nav-node-count">0</span></a>
-        <a class="nav-link" data-page="subscriptions" href="#subscriptions"><span class="nav-icon" aria-hidden="true">⛓</span>订阅管理<span class="nav-count" id="nav-sub-count">0</span></a>
-        <a class="nav-link" data-page="node-settings" href="#node-settings"><span class="nav-icon" aria-hidden="true">⚙</span>节点设置</a>
+        <a class="nav-link" data-page="nodes" href="#nodes"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.5M7 17.5h.5"/></svg>节点池<span class="nav-count" id="nav-node-count">0</span></a>
+        <a class="nav-link" data-page="subscriptions" href="#subscriptions"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m10 13 4-4m-4 1 5-5a4.25 4.25 0 0 1 6 6l-4 4m-3-1-5 5a4.25 4.25 0 0 1-6-6l4-4"/></svg>订阅管理<span class="nav-count" id="nav-sub-count">0</span></a>
+        <a class="nav-link" data-page="node-settings" href="#node-settings"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>节点设置</a>
       </nav>
       <div class="sidebar-actions">
         <button id="add-authenticator" class="button text-button" type="button">添加备用验证器</button>
@@ -55,24 +56,50 @@
     </aside>
 
     <main class="content">
-      <p id="load-error" class="feedback load-error" role="alert" hidden></p>
+      <div id="load-failure" class="feedback load-error" role="alert" hidden><span id="load-error"></span><button id="retry-load" type="button" class="button compact">重新加载</button></div>
       <section id="nodes-view" aria-labelledby="nodes-title">
         <div class="page-header node-page-header">
-          <h1 id="nodes-title">节点池</h1>
+          <div class="title-block"><h1 id="nodes-title">节点池</h1><small id="last-updated" role="status"></small></div>
           <div class="page-actions">
-            <button id="test-tags-button" class="button outlined" type="button" aria-describedby="test-tags-target test-tags-privacy" disabled>测试并打标签</button>
-            <button id="batch-rename-button" class="button outlined" type="button" disabled>批量命名</button>
+            <button id="refresh-node-health" class="button" type="button" title="读取后台已保存的最近检测结果"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 4v6h-6m6 0a9 9 0 1 0-2 8"/></svg>刷新状态</button>
             <button id="import-button" class="button primary" type="button"><span aria-hidden="true">＋</span> 导入节点</button>
           </div>
         </div>
-        <div class="metrics" aria-label="节点池概览">
-          <div class="metric"><span class="metric-label">节点总数</span><strong id="node-count">0</strong></div>
-          <div class="metric"><span class="metric-label">标签</span><strong id="tag-count">0</strong></div>
-          <div class="metric"><span class="metric-label">Clash 可用节点</span><strong id="clash-count">0</strong></div>
+        <div class="metrics" role="group" aria-label="按监测状态筛选">
+          <button class="metric" type="button" data-health="" aria-pressed="true"><span class="metric-label">全部状态</span><strong id="node-count">0</strong></button>
+          <button class="metric" type="button" data-health="online" aria-pressed="false"><span class="metric-label">在线</span><strong id="online-count">0</strong></button>
+          <button class="metric" type="button" data-health="offline" aria-pressed="false"><span class="metric-label">离线</span><strong id="offline-count">0</strong></button>
+          <button class="metric" type="button" data-health="pending" aria-pressed="false"><span class="metric-label">待检查</span><strong id="pending-count">0</strong></button>
+          <button class="metric" type="button" data-health="unsupported" aria-pressed="false"><span class="metric-label">无法检测</span><strong id="unsupported-count">0</strong></button>
         </div>
         <div class="panel">
+          <div class="toolbar">
+            <div class="filters">
+              <label class="search-field"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="node-search" type="search" aria-label="搜索节点" placeholder="搜索名称、标签或服务器"></label>
+              <button id="filters-toggle" class="button mobile-toggle" type="button" aria-expanded="false" aria-controls="extra-filters">筛选</button>
+              <div id="extra-filters">
+                <select id="tag-filter" aria-label="按标签筛选"><option value="">全部标签</option></select>
+                <select id="scheme-filter" aria-label="按协议筛选"><option value="">全部协议</option></select>
+                <select id="clash-filter" aria-label="按 Clash 支持情况筛选"><option value="">全部 Clash 状态</option><option value="yes">可导入</option><option value="no">会跳过</option></select>
+                <select id="node-sort" aria-label="节点排序"><option value="">默认排序</option><option value="name">名称顺序</option><option value="fast">低延迟优先</option><option value="slow">高延迟优先</option><option value="longest">离线最久优先</option></select>
+              </div>
+            </div>
+            <div class="selection-tools">
+              <span id="result-count" class="muted" role="status"></span>
+              <button id="reset-filters" type="button" class="button compact" hidden>清除筛选</button>
+              <button id="select-filtered" type="button" class="button compact" hidden></button>
+              <span id="selected-count" aria-live="polite"></span>
+              <button id="clear-selection" class="button compact" type="button" hidden>取消选择</button>
+              <button id="actions-toggle" class="button compact mobile-toggle" type="button" aria-controls="selection-actions test-tags-guidance" aria-expanded="false">批量操作</button>
+              <div class="selection-actions" id="selection-actions">
+                <button id="test-tags-button" class="button" type="button" aria-describedby="test-tags-target test-tags-privacy" disabled>测试并打标签</button>
+                <button id="batch-rename-button" class="button" type="button" disabled>批量命名</button>
+                <button id="create-selected" class="button outlined" type="button" disabled>生成订阅</button>
+              </div>
+            </div>
+          </div>
           <div class="test-tags-info">
-            <div class="test-tags-guidance">
+            <div class="test-tags-guidance" id="test-tags-guidance">
               <p class="muted" id="test-tags-target">勾选节点进行测试，或测试全部待测试节点。</p>
               <small id="test-tags-privacy">查询归属时，查询服务只接收公网 IP。</small>
             </div>
@@ -82,27 +109,21 @@
               <p id="test-tags-summary" role="status" aria-live="polite"></p>
             </div>
           </div>
-          <div class="toolbar">
-            <div class="filters">
-              <input id="node-search" type="search" aria-label="搜索节点" placeholder="搜索名称、协议或服务器">
-              <select id="tag-filter" aria-label="按标签筛选"><option value="">全部标签</option></select>
-            </div>
-            <div class="selection-tools">
-              <button id="refresh-node-health" class="button text-button" type="button">刷新状态</button>
-              <span id="selected-count" class="muted" aria-live="polite">已选 0 项</span>
-              <button id="clear-selection" class="button text-button" type="button" hidden>清空</button>
-              <button id="create-selected" class="button outlined" type="button" disabled>生成订阅</button>
-            </div>
-          </div>
-          <div id="node-table-wrap" class="table-wrap" hidden>
+          <div id="node-table-wrap" class="table-wrap" tabindex="-1" hidden>
             <table role="table">
               <thead><tr>
-                <th class="check-cell" scope="col"><label class="select-all-label"><input id="select-all" type="checkbox" aria-label="选中筛选出的节点"><span>全选筛选结果</span></label></th>
-                <th scope="col">节点</th><th scope="col">服务器</th><th scope="col">标签</th><th scope="col">监测状态</th><th scope="col">Clash</th><th scope="col">操作</th>
+                <th class="check-cell" scope="col"><label class="select-all-label"><input id="select-all" type="checkbox" aria-label="全选本页节点"><span>全选本页</span></label></th>
+                <th scope="col">节点与服务器</th><th scope="col">标签</th><th scope="col">监测状态</th><th scope="col">Clash</th><th scope="col">操作</th>
               </tr></thead>
               <tbody id="node-rows"></tbody>
             </table>
           </div>
+          <nav id="node-pages" aria-label="节点翻页" hidden>
+            <select id="node-page-size" aria-label="每页节点数"><option value="25">25 条 / 页</option><option value="50">50 条 / 页</option><option value="100">100 条 / 页</option></select>
+            <button id="prev-page" class="button" type="button">上一页</button>
+            <span id="page-position" aria-live="polite"></span>
+            <button id="next-page" class="button" type="button">下一页</button>
+          </nav>
           <div id="node-empty" class="empty" hidden>
             <span class="empty-icon" aria-hidden="true">▦</span>
             <h2 id="node-empty-title">还没有节点</h2>
@@ -116,10 +137,15 @@
           <h1 id="subscriptions-title">订阅管理</h1>
           <button id="create-subscription" class="button primary" type="button"><span aria-hidden="true">＋</span> 新建订阅</button>
         </div>
+        <div class="subscription-filters" id="subscription-filters" hidden>
+          <input id="subscription-search" type="search" aria-label="搜索订阅" placeholder="搜索订阅名称或标签">
+          <select id="subscription-mode" aria-label="按订阅范围筛选"><option value="">全部范围</option><option value="selected">指定节点</option><option value="tags">按标签</option><option value="all">全部节点</option></select>
+          <span class="muted" role="status" id="subscription-count"></span>
+        </div>
         <div id="subscription-list" class="subscription-list"></div>
         <div id="subscription-empty" class="panel empty" hidden>
           <span class="empty-icon" aria-hidden="true">⛓</span>
-          <h2>还没有订阅链接</h2>
+          <h2 id="subscription-empty-title">还没有订阅链接</h2>
           <button id="subscription-empty-action" class="button outlined" type="button">新建订阅</button>
         </div>
       </section>
@@ -325,7 +351,16 @@ Content-Type: application/json
       <div class="dialog-heading"><h2 id="subscription-edit-title">新建订阅</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
       <label class="field">订阅名称<input name="name" placeholder="例如 我的备用节点" required></label>
       <label class="field">包含节点<select name="mode"><option value="selected">指定节点</option><option value="all">全部节点</option><option value="tags">匹配任一标签</option></select></label>
-      <fieldset id="subscription-nodes" class="picker"><legend>勾选节点</legend><div id="node-picker" class="picker-items"></div></fieldset>
+      <fieldset id="subscription-nodes" class="picker">
+        <legend>勾选节点</legend>
+        <div class="picker-tools">
+          <input id="picker-search" type="search" aria-label="在订阅中搜索节点" placeholder="搜索名称、协议、标签或服务器">
+          <button id="picker-select" class="button compact" type="button">全选结果</button>
+          <button id="picker-clear" class="button compact" type="button">取消结果</button>
+        </div>
+        <div id="node-picker" class="picker-items"></div>
+        <p id="picker-matches" class="muted" role="status"></p>
+      </fieldset>
       <fieldset id="subscription-tags" class="picker" hidden><legend>勾选标签</legend><div id="tag-picker" class="picker-items tag-picker"></div></fieldset>
       <p id="subscription-preview" class="muted" aria-live="polite"></p>
       <p class="feedback" data-error role="alert" hidden></p>

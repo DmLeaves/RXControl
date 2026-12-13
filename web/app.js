@@ -23,6 +23,10 @@ const state = {
   nodes: [],
   subscriptions: [],
   selected: new Set(),
+  health: "",
+  page: 1,
+  filtered: [],
+  pageNodes: [],
   loaded: false,
   generation: 0,
 };
@@ -83,29 +87,62 @@ function browserFamily() {
   return "other";
 }
 
-function hex(bytes) {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+function canvasSignal() {
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 220;
+    canvas.height = 32;
+    const context = canvas.getContext("2d");
+    if (!context) return "";
+    context.fillStyle = "#293f7a";
+    context.fillRect(3, 5, 83, 19);
+    context.font = "15px Arial, sans-serif";
+    context.fillStyle = "#a4ebcb";
+    context.fillText("RXControl Aa9 Ω 中文", 7, 20);
+    context.font = "13px monospace";
+    context.fillStyle = "rgba(46,161,105,0.7)";
+    context.fillText("Aa0123Ж", 112, 17);
+    return canvas.toDataURL();
+  } catch {
+    return "";
+  }
+}
+
+function graphicsSignals() {
+  try {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+    if (!gl) return ["", ""];
+    const renderer = gl.getExtension("WEBGL_debug_renderer_info");
+    const hardware = renderer ? [gl.getParameter(renderer.UNMASKED_VENDOR_WEBGL), gl.getParameter(renderer.UNMASKED_RENDERER_WEBGL)] : "";
+    const limits = [gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
+      gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS), gl.getParameter(gl.MAX_VERTEX_ATTRIBS)];
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return [hardware, limits];
+  } catch {
+    return ["", ""];
+  }
 }
 
 async function deviceFingerprint() {
   if (!window.isSecureContext || !window.crypto?.subtle) {
     throw new Error("请使用 HTTPS 或在 localhost 打开管理后台。");
   }
-  const key = "rxcontrol.device";
-  let identifier;
-  try {
-    identifier = localStorage.getItem(key);
-    if (!/^[0-9a-f]{64}$/.test(identifier || "")) {
-      identifier = hex(crypto.getRandomValues(new Uint8Array(32)));
-      localStorage.setItem(key, identifier);
-    }
-  } catch {
-    throw new Error("请允许此站点使用浏览器存储，以便识别已绑定的设备。");
-  }
   const platform = navigator.userAgentData?.platform || navigator.platform || "other";
-  const signals = [identifier, platform.toLowerCase(), navigator.language.toLowerCase(), browserFamily()];
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(signals)));
-  return hex(new Uint8Array(digest));
+  const dimensions = [screen.width, screen.height].sort((left, right) => left - right);
+  const [graphics, graphicsLimits] = graphicsSignals();
+  const signals = [browserFamily(), platform.toLowerCase(), navigator.languages || [navigator.language],
+    Intl.DateTimeFormat().resolvedOptions().timeZone, [...dimensions, screen.colorDepth],
+    [navigator.hardwareConcurrency, navigator.deviceMemory ?? null], canvasSignal(), graphics,
+    graphicsLimits, navigator.maxTouchPoints ?? null];
+  const encoder = new TextEncoder();
+  const blocks = await Promise.all(signals.map(async signal => {
+    if (signal === "" || signal == null) return new Uint8Array(16);
+    const digest = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(signal)));
+    return new Uint8Array(digest, 0, 16);
+  }));
+  return "v2." + btoa(blocks.map(block => String.fromCharCode(...block)).join(""))
+    .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
 function element(tag, className, content) {
@@ -134,7 +171,7 @@ function notify(message) {
   toastTimer = setTimeout(() => feedback(toast), 3300);
 }
 
-async function request(path, method = "GET", payload) {
+async function request(path, method = "GET", payload, recoverSession = true) {
   const headers = { "X-RXControl-Fingerprint": fingerprint };
   const init = { method, headers, credentials: "same-origin", cache: "no-store" };
   if (payload !== undefined) {
@@ -152,7 +189,9 @@ async function request(path, method = "GET", payload) {
     showLogin(data?.error, false, true);
   }
   if (response.status === 401 && !["/login", "/session", "/enroll", "/enroll/prepare"].includes(path)) {
-    showLogin("登录已过期，请重新登录。");
+    const session = recoverSession ? await request("/session").catch(() => null) : null;
+    if (session?.authenticated) return request(path, method, payload, false);
+    showLogin(session?.locked ? "" : "请重新输入验证器验证码。", session?.enrollmentRequired, session?.locked);
   }
   if (!response.ok) throw new Error(data?.error || `请求失败（${response.status}）`);
   return data;
@@ -192,6 +231,11 @@ function showLogin(message = "", enrollmentRequired = false, locked = false) {
   state.nodes = [];
   state.subscriptions = [];
   state.selected.clear();
+  state.filtered = [];
+  state.pageNodes = [];
+  for (const toggle of document.querySelectorAll(".mobile-toggle")) toggle.setAttribute("aria-expanded", "false");
+  byId("node-picker").replaceChildren();
+  byId("tag-picker").replaceChildren();
   state.loaded = false;
   editedNode = undefined;
   editedSubscription = undefined;
@@ -376,8 +420,8 @@ async function showWorkspace() {
   workspace.hidden = false;
   byId("login-form").reset();
   clearEnrollment();
-  byId("node-search").value = "";
-  byId("tag-filter").value = "";
+  resetFilters();
+  resetSubscriptionFilters();
   renderPage();
   render();
   await reload();
@@ -385,20 +429,34 @@ async function showWorkspace() {
 
 async function reload() {
   const generation = ++state.generation;
-  feedback(byId("load-error"));
+  byId("load-failure").hidden = true;
+  byId("refresh-node-health").disabled = true;
+  workspace.setAttribute("aria-busy", "true");
+  if (!state.loaded) byId("last-updated").textContent = "正在加载…";
   try {
     const [nodes, subscriptions] = await Promise.all([request("/nodes"), request("/subscriptions")]);
     if (generation !== state.generation) return;
-    state.nodes = nodes || [];
-    state.subscriptions = subscriptions || [];
+    if (!Array.isArray(nodes) || !Array.isArray(subscriptions)) throw new Error("后台返回的数据不完整。");
+    state.nodes = nodes;
+    state.subscriptions = subscriptions;
     state.loaded = true;
     const existing = new Set(state.nodes.map(node => node.id));
     for (const id of state.selected) {
       if (!existing.has(id)) state.selected.delete(id);
     }
     render();
+    byId("last-updated").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
   } catch (error) {
-    if (generation === state.generation) feedback(byId("load-error"), error.message);
+    if (generation === state.generation) {
+      byId("load-failure").hidden = false;
+      byId("load-error").textContent = error.message + (state.loaded ? " 当前显示上次加载的数据。" : "");
+      if (!state.loaded) byId("last-updated").textContent = "加载失败";
+    }
+  } finally {
+    if (generation === state.generation) {
+      byId("refresh-node-health").disabled = false;
+      workspace.setAttribute("aria-busy", "false");
+    }
   }
 }
 
@@ -493,22 +551,66 @@ function displayServer(node) {
   return `${server}:${node.port}`;
 }
 
+const nodeFilters = ["node-search", "tag-filter", "scheme-filter", "clash-filter", "node-sort"];
+const naturalOrder = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+
+function resetFilters() {
+  state.health = "";
+  state.page = 1;
+  for (const id of nodeFilters) byId(id).value = "";
+}
+
+function nodeTerms(node) {
+  return [node.name, displayServer(node), node.scheme, schemes[node.scheme], ...tagsOf(node),
+    node.network?.asnName, node.network?.companyName].join(" ").toLowerCase();
+}
+
+function queryWords(input) {
+  return input.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+}
+
 function filteredNodes() {
-  const search = byId("node-search").value.trim().toLowerCase();
+  const words = queryWords(byId("node-search"));
   const tag = byId("tag-filter").value;
-  return state.nodes.filter(node => (!tag || tagsOf(node).includes(tag)) &&
-    (!search || [node.name, displayServer(node), node.scheme, schemes[node.scheme], ...tagsOf(node)]
-      .some(field => field?.toLowerCase().includes(search))));
+  const scheme = byId("scheme-filter").value;
+  const clash = byId("clash-filter").value;
+  const sort = byId("node-sort").value;
+  const filtered = state.nodes.filter(node => {
+    if (state.health && (node.health?.status || "pending") !== state.health) return false;
+    if (tag && !tagsOf(node).includes(tag)) return false;
+    if (scheme && node.scheme !== scheme) return false;
+    if (clash && !!node.clash !== (clash === "yes")) return false;
+    if (!words.length) return true;
+    const terms = nodeTerms(node);
+    return words.every(word => terms.includes(word));
+  });
+  if (sort === "name") filtered.sort((a, b) => naturalOrder.compare(a.name, b.name));
+  if (["fast", "slow", "longest"].includes(sort)) {
+    const rank = node => {
+      if (sort === "longest") {
+        const since = Date.parse(node.health?.offlineSince);
+        return Number.isFinite(since) ? since : Infinity;
+      }
+      const ms = node.health?.latencyMs;
+      return Number.isFinite(ms) && ms >= 0 ? (sort === "fast" ? ms : -ms) : Infinity;
+    };
+    filtered.sort((a, b) => rank(a) - rank(b));
+  }
+  return filtered;
 }
 
 function renderSelection() {
-  byId("selected-count").textContent = `已选 ${state.selected.size} 项`;
+  const visible = state.pageNodes;
+  const visibleSelected = visible.filter(node => state.selected.has(node.id)).length;
+  const hidden = state.selected.size - visibleSelected;
+  byId("selected-count").textContent = state.selected.size ? `已选 ${state.selected.size} 项` + (hidden ? `（本页外 ${hidden} 项）` : "") : "";
+  const selectFiltered = byId("select-filtered");
+  selectFiltered.hidden = state.filtered.length === visible.length || !visibleSelected || state.filtered.every(node => state.selected.has(node.id));
+  selectFiltered.textContent = `全选匹配的 ${state.filtered.length} 项`;
   byId("clear-selection").hidden = !state.selected.size;
   byId("create-selected").disabled = !state.selected.size;
   byId("batch-rename-button").disabled = !state.selected.size;
   renderTestTags();
-  const visible = filteredNodes();
-  const visibleSelected = visible.filter(node => state.selected.has(node.id)).length;
   const selectAll = byId("select-all");
   selectAll.disabled = !visible.length;
   selectAll.checked = !!visible.length && visibleSelected === visible.length;
@@ -581,7 +683,23 @@ function nodeHealthCell(health) {
 }
 
 function renderNodeTable() {
-  const nodes = filteredNodes();
+  state.filtered = filteredNodes();
+  const size = Number(byId("node-page-size").value);
+  const pages = Math.max(1, Math.ceil(state.filtered.length / size));
+  state.page = Math.min(pages, Math.max(1, state.page));
+  const start = (state.page - 1) * size;
+  const nodes = state.pageNodes = state.filtered.slice(start, start + size);
+  byId("node-pages").hidden = state.filtered.length <= 25;
+  byId("prev-page").disabled = state.page === 1;
+  byId("next-page").disabled = state.page === pages;
+  byId("page-position").textContent = `${state.page} / ${pages}`;
+  byId("result-count").textContent = state.loaded ? `共 ${state.filtered.length} 个节点` : "";
+  const activeExtra = nodeFilters.filter(id => id !== "node-search" && byId(id).value).length;
+  byId("filters-toggle").textContent = activeExtra ? `筛选 (${activeExtra})` : "筛选";
+  byId("reset-filters").hidden = !state.health && !activeExtra && !byId("node-search").value;
+  for (const metric of document.querySelectorAll("[data-health]")) {
+    metric.setAttribute("aria-pressed", String(metric.dataset.health === state.health));
+  }
   const rows = document.createDocumentFragment();
   for (const node of nodes) {
     const row = element("tr");
@@ -597,8 +715,9 @@ function renderNodeTable() {
     });
     selectCell.append(checkbox);
     const identity = element("td", "node-identity");
-    identity.append(element("strong", "node-name", node.name), pill(schemes[node.scheme] || node.scheme, "protocol"));
-    const endpoint = element("td", "endpoint", displayServer(node));
+    const title = element("div", "node-heading");
+    title.append(element("strong", "node-name", node.name), pill(schemes[node.scheme] || node.scheme, "protocol"));
+    identity.append(title, element("span", "endpoint", displayServer(node)));
     const tags = element("td", "node-tags");
     const networkDetails = nodeNetworkDetails(node);
     if (tagsOf(node).length) {
@@ -622,7 +741,7 @@ function renderNodeTable() {
       })),
     );
     actions.append(actionsList);
-    row.append(selectCell, identity, endpoint, tags, nodeHealthCell(node.health), clash, actions);
+    row.append(selectCell, identity, tags, nodeHealthCell(node.health), clash, actions);
     rows.append(row);
   }
   byId("node-rows").replaceChildren(rows);
@@ -645,12 +764,23 @@ function matchingNodes(mode, ids, tags) {
 
 function nodeSummary(nodes) {
   const eligible = nodes.filter(node => node.clash).length;
-  return `${nodes.length} 个节点 · Clash ${eligible} 个可导入`;
+  const offline = nodes.filter(node => node.health?.status === "offline").length;
+  return `${nodes.length} 个节点 · Clash ${eligible} 个可导入` + (offline ? ` · 离线 ${offline} 个` : "");
+}
+
+function resetSubscriptionFilters() {
+  byId("subscription-search").value = "";
+  byId("subscription-mode").value = "";
 }
 
 function renderSubscriptionList() {
   const entries = document.createDocumentFragment();
+  const words = queryWords(byId("subscription-search"));
+  const scope = byId("subscription-mode").value;
   for (const subscription of state.subscriptions) {
+    if (scope && subscription.mode !== scope) continue;
+    const terms = [subscription.name, ...(subscription.tags || [])].join(" ").toLowerCase();
+    if (!words.every(word => terms.includes(word))) continue;
     const card = element("article", "panel subscription-card");
     const heading = element("div", "subscription-heading");
     heading.append(element("h2", "", subscription.name), pill({ all: "全部节点", selected: "指定节点", tags: "按标签" }[subscription.mode], "protocol"));
@@ -689,21 +819,36 @@ function renderSubscriptionList() {
     card.append(actions, management);
     entries.append(card);
   }
+  const shown = entries.childElementCount;
+  const total = state.subscriptions.length;
+  byId("subscription-filters").hidden = !total;
+  byId("subscription-count").textContent = `${shown} / ${total} 条订阅`;
   byId("subscription-list").replaceChildren(entries);
-  byId("subscription-empty").hidden = !!state.subscriptions.length || !state.loaded;
+  byId("subscription-empty").hidden = !!shown || !state.loaded;
+  byId("subscription-empty-title").textContent = total ? "没有符合条件的订阅" : "还没有订阅链接";
+  byId("subscription-empty-action").textContent = total ? "清除筛选" : "新建订阅";
 }
 
 function render() {
   const tags = allTags();
   const tagFilter = byId("tag-filter");
   const previousFilter = tagFilter.value;
-  tagFilter.replaceChildren(new Option("全部标签", ""), ...tags.map(tag => new Option(tag, tag)));
+  tagFilter.replaceChildren(new Option(`全部标签 (${tags.length})`, ""), ...tags.map(tag => new Option(tag, tag)));
   if (tags.includes(previousFilter)) tagFilter.value = previousFilter;
+  const protocols = [...new Set(state.nodes.map(node => node.scheme))].sort();
+  const schemeFilter = byId("scheme-filter");
+  const previousScheme = schemeFilter.value;
+  schemeFilter.replaceChildren(new Option("全部协议", ""), ...protocols.map(key => new Option(schemes[key] || key, key)));
+  if (protocols.includes(previousScheme)) schemeFilter.value = previousScheme;
+  const clashCount = state.nodes.filter(node => node.clash).length;
+  byId("clash-filter").options[1].textContent = `可导入 (${clashCount})`;
+  byId("clash-filter").options[2].textContent = `会跳过 (${state.nodes.length - clashCount})`;
   byId("node-count").textContent = state.nodes.length;
   byId("nav-node-count").textContent = state.nodes.length;
   byId("nav-sub-count").textContent = state.subscriptions.length;
-  byId("tag-count").textContent = tags.length;
-  byId("clash-count").textContent = state.nodes.filter(node => node.clash).length;
+  for (const status of ["online", "offline", "unsupported", "pending"]) {
+    byId(status + "-count").textContent = state.nodes.filter(node => (node.health?.status || "pending") === status).length;
+  }
   renderNodeTable();
   renderSubscriptionList();
 }
@@ -919,6 +1064,7 @@ function addPickerOption(container, key, value, text, checked, secondary = "") {
   label.append(input, element("span", "picker-label", text));
   if (secondary) label.append(element("small", "muted", secondary));
   container.append(label);
+  return label;
 }
 
 function subscriptionSelection() {
@@ -939,6 +1085,26 @@ function updateSubscriptionPicker() {
   byId("subscription-preview").textContent = nodeSummary(matchingNodes(pick.mode, pick.nodeIds, pick.tags));
 }
 
+function filterPicker() {
+  const words = queryWords(byId("picker-search"));
+  const picker = byId("node-picker");
+  let shown = 0;
+  for (const label of picker.querySelectorAll(".picker-option")) {
+    label.hidden = !words.every(word => label.dataset.terms.includes(word));
+    if (!label.hidden) shown++;
+  }
+  picker.scrollTop = 0;
+  byId("picker-matches").textContent = words.length ? `找到 ${shown} 个节点，筛选不改变已选范围。` : "";
+  byId("picker-select").disabled = byId("picker-clear").disabled = !shown;
+}
+
+function setPickerSelection(checked) {
+  for (const option of byId("node-picker").querySelectorAll(".picker-option:not([hidden]) input")) {
+    option.checked = checked;
+  }
+  updateSubscriptionPicker();
+}
+
 function openSubscription(subscription, selection = []) {
   editedSubscription = subscription?.id;
   subscriptionForm.elements.name.value = subscription?.name || "";
@@ -948,8 +1114,13 @@ function openSubscription(subscription, selection = []) {
   const tags = new Set(subscription?.tags || []);
   const nodePicker = byId("node-picker");
   nodePicker.replaceChildren();
-  for (const node of state.nodes) addPickerOption(nodePicker, "nodeIds", node.id, node.name, ids.has(node.id), displayServer(node));
+  for (const node of state.nodes) {
+    const label = addPickerOption(nodePicker, "nodeIds", node.id, node.name, ids.has(node.id), displayServer(node));
+    label.dataset.terms = nodeTerms(node);
+  }
   if (!state.nodes.length) nodePicker.append(element("p", "muted", "导入节点后即可选择。"));
+  byId("picker-search").value = "";
+  filterPicker();
   const tagPicker = byId("tag-picker");
   tagPicker.replaceChildren();
   const availableTags = new Set([...allTags(), ...tags]);
@@ -1189,15 +1360,8 @@ byId("download-deployment-script").addEventListener("click", () => {
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
-byId("refresh-node-health").addEventListener("click", async event => {
-  const control = event.currentTarget;
-  control.disabled = true;
-  try {
-    await reload();
-  } finally {
-    control.disabled = false;
-  }
-});
+byId("refresh-node-health").addEventListener("click", reload);
+byId("retry-load").addEventListener("click", reload);
 byId("test-tags-button").addEventListener("click", async () => {
   const nodeIds = [...state.selected];
   if (testTagsStarting || testTagsJob?.running || (!nodeIds.length && !pendingTestCount())) return;
@@ -1224,10 +1388,47 @@ window.addEventListener("hashchange", () => {
   renderPage();
   if (!workspace.hidden && currentPage() === "nodes") reload();
 });
-byId("node-search").addEventListener("input", renderNodeTable);
-byId("tag-filter").addEventListener("change", renderNodeTable);
+function showFirstPage() {
+  state.page = 1;
+  renderNodeTable();
+}
+
+function changePage(step) {
+  state.page += step;
+  renderNodeTable();
+  byId("node-table-wrap").focus({ preventScroll: true });
+  byId("node-table-wrap").scrollIntoView({ block: "start" });
+}
+
+function clearNodeFilters() {
+  resetFilters();
+  renderNodeTable();
+  byId("node-search").focus();
+}
+
+for (const toggle of document.querySelectorAll(".mobile-toggle")) {
+  toggle.addEventListener("click", () => {
+    toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
+  });
+}
+for (const metric of document.querySelectorAll("[data-health]")) {
+  metric.addEventListener("click", () => {
+    state.health = metric.dataset.health;
+    showFirstPage();
+  });
+}
+for (const id of [...nodeFilters, "node-page-size"]) {
+  byId(id).addEventListener(id === "node-search" ? "input" : "change", showFirstPage);
+}
+byId("reset-filters").addEventListener("click", clearNodeFilters);
+byId("prev-page").addEventListener("click", () => changePage(-1));
+byId("next-page").addEventListener("click", () => changePage(1));
+byId("select-filtered").addEventListener("click", () => {
+  for (const node of state.filtered) state.selected.add(node.id);
+  renderSelection();
+});
 byId("select-all").addEventListener("change", event => {
-  for (const node of filteredNodes()) {
+  for (const node of state.pageNodes) {
     if (event.currentTarget.checked) state.selected.add(node.id);
     else state.selected.delete(node.id);
   }
@@ -1239,7 +1440,14 @@ byId("clear-selection").addEventListener("click", () => {
 });
 byId("create-selected").addEventListener("click", () => openSubscription(undefined, [...state.selected]));
 byId("create-subscription").addEventListener("click", () => openSubscription());
-byId("subscription-empty-action").addEventListener("click", () => openSubscription());
+byId("subscription-search").addEventListener("input", renderSubscriptionList);
+byId("subscription-mode").addEventListener("change", renderSubscriptionList);
+byId("subscription-empty-action").addEventListener("click", () => {
+  if (!state.subscriptions.length) return openSubscription();
+  resetSubscriptionFilters();
+  renderSubscriptionList();
+  byId("subscription-search").focus();
+});
 byId("import-button").addEventListener("click", openImport);
 byId("batch-rename-button").addEventListener("click", () => {
   const nodeIds = [...state.selected];
@@ -1317,9 +1525,7 @@ batchRenameForm.addEventListener("submit", event => {
 });
 byId("node-empty-action").addEventListener("click", () => {
   if (!state.nodes.length) return openImport();
-  byId("node-search").value = "";
-  byId("tag-filter").value = "";
-  renderNodeTable();
+  clearNodeFilters();
 });
 
 byId("import-form").addEventListener("submit", event => {
@@ -1359,6 +1565,12 @@ byId("node-form").addEventListener("submit", event => {
   });
 });
 
+byId("picker-search").addEventListener("input", filterPicker);
+byId("picker-search").addEventListener("keydown", event => {
+  if (event.key === "Enter") event.preventDefault();
+});
+byId("picker-select").addEventListener("click", () => setPickerSelection(true));
+byId("picker-clear").addEventListener("click", () => setPickerSelection(false));
 subscriptionForm.addEventListener("change", updateSubscriptionPicker);
 subscriptionForm.addEventListener("submit", event => {
   event.preventDefault();
@@ -1370,6 +1582,7 @@ subscriptionForm.addEventListener("submit", event => {
     if (editedSubscription) await request(`/subscriptions/${editedSubscription}`, "PUT", payload);
     else await request("/subscriptions", "POST", payload);
     subscriptionDialog.close();
+    resetSubscriptionFilters();
     location.hash = "subscriptions";
     notify("订阅已保存");
     await reload();
