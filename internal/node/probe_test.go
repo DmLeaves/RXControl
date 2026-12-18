@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	quic "github.com/quic-go/quic-go"
+	quic "github.com/apernet/quic-go"
 )
 
 func TestProbeSkipsUnsupportedEndpoints(t *testing.T) {

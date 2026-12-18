@@ -44,8 +44,21 @@ func run() error {
 	}
 	app := newApp(store, publicURL)
 	app.clientIPHeader = strings.TrimSpace(os.Getenv("RXCONTROL_CLIENT_IP_HEADER"))
+	if addr := os.Getenv("RXCONTROL_RELAY_ADDR"); addr != "" {
+		relay, err := startRelay(store, dataDir, addr)
+		if err != nil {
+			return fmt.Errorf("启动临时中转失败: %w", err)
+		}
+		app.relay = relay
+		defer relay.close()
+	}
 	monitorContext, stopMonitor := context.WithCancel(context.Background())
 	app.tagTester.ctx = monitorContext
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		store.cleanExpiredRelays(monitorContext)
+	}()
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)
@@ -54,6 +67,7 @@ func run() error {
 	defer func() {
 		stopMonitor()
 		<-monitorDone
+		<-cleanupDone
 	}()
 	server := &http.Server{
 		Addr: addr, Handler: app.routes(),

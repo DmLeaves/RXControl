@@ -225,7 +225,7 @@ func parsePortHops(body string) (string, string, error) {
 }
 
 func endpointPort(server, portText string) (int, error) {
-	if !validServer(server) {
+	if !ValidServer(server) {
 		return 0, errors.New("节点服务器地址无效")
 	}
 	port, err := strconv.ParseUint(portText, 10, 16)
@@ -235,7 +235,8 @@ func endpointPort(server, portText string) (int, error) {
 	return int(port), nil
 }
 
-func validServer(server string) bool {
+// ValidServer checks the syntax of an IP address or host name, without resolving it.
+func ValidServer(server string) bool {
 	if _, err := netip.ParseAddr(server); err == nil {
 		return true
 	}

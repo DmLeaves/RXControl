@@ -135,11 +135,14 @@
       <section id="subscriptions-view" aria-labelledby="subscriptions-title" hidden>
         <div class="page-header">
           <h1 id="subscriptions-title">订阅管理</h1>
-          <button id="create-subscription" class="button primary" type="button"><span aria-hidden="true">＋</span> 新建订阅</button>
+          <div class="page-actions">
+            <button id="create-relay" class="button outlined" type="button">临时中转</button>
+            <button id="create-subscription" class="button primary" type="button"><span aria-hidden="true">＋</span> 新建订阅</button>
+          </div>
         </div>
         <div class="subscription-filters" id="subscription-filters" hidden>
           <input id="subscription-search" type="search" aria-label="搜索订阅" placeholder="搜索订阅名称或标签">
-          <select id="subscription-mode" aria-label="按订阅范围筛选"><option value="">全部范围</option><option value="selected">指定节点</option><option value="tags">按标签</option><option value="all">全部节点</option></select>
+          <select id="subscription-mode" aria-label="按订阅范围筛选"><option value="">全部范围</option><option value="relay">临时中转</option><option value="selected">指定节点</option><option value="tags">按标签</option><option value="all">全部节点</option></select>
           <span class="muted" role="status" id="subscription-count"></span>
         </div>
         <div id="subscription-list" class="subscription-list"></div>
@@ -274,6 +277,24 @@ Content-Type: application/json
         <div class="dialog-actions"><button id="copy-backup-key" class="button outlined" type="button">复制密钥</button><button class="button primary" type="button" data-close>完成</button></div>
       </section>
     </div>
+  </dialog>
+
+  <dialog id="relay-dialog" class="wide-dialog" aria-labelledby="relay-title">
+    <form id="relay-form" class="form-grid" autocomplete="off">
+      <div class="dialog-heading"><h2 id="relay-title">临时中转</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <p class="muted" id="relay-status" role="status"></p>
+      <div class="deployment-grid">
+        <label class="field">订阅名称<input name="name" value="临时中转" maxlength="80" required></label>
+        <label class="field">有效期（分钟）<input name="minutes" type="number" step="1" value="60" min="1" max="10080" required></label>
+      </div>
+      <label class="field">上游协议<select name="mode"><option value="auto">自动检测 · SOCKS5 / HTTP CONNECT</option><option value="socks5">SOCKS5</option><option value="http">HTTP CONNECT</option></select></label>
+      <label class="field">批量粘贴代理<textarea name="text" rows="5" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="主机:端口:账号:密码&#10;主机:端口:账号:密码"></textarea>
+        <small>每行一条，最多 12 条。检测通过的线路将合并到一份订阅，重复行自动跳过。上游认证使用明文协议。</small>
+      </label>
+      <div id="relay-result" class="import-result" hidden><strong id="relay-summary" role="status"></strong><ul id="relay-lines"></ul></div>
+      <p class="feedback" data-error role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-close id="relay-close">关闭</button><button type="submit" id="relay-submit" class="button primary">检测并生成订阅</button></div>
+    </form>
   </dialog>
 
   <dialog id="import-dialog" aria-labelledby="import-title">

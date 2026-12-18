@@ -783,8 +783,11 @@ function renderSubscriptionList() {
     if (!words.every(word => terms.includes(word))) continue;
     const card = element("article", "panel subscription-card");
     const heading = element("div", "subscription-heading");
-    heading.append(element("h2", "", subscription.name), pill({ all: "全部节点", selected: "指定节点", tags: "按标签" }[subscription.mode], "protocol"));
-    const detail = element("p", "muted", nodeSummary(matchingNodes(subscription.mode, subscription.nodeIds || [], subscription.tags || [])));
+    heading.append(element("h2", "", subscription.name), pill({ all: "全部节点", selected: "指定节点", tags: "按标签", relay: "临时中转" }[subscription.mode], "protocol"));
+    const isRelay = subscription.mode === "relay";
+    const detail = element("p", "muted", isRelay
+      ? `${subscription.relayCount} 条 Hysteria2 线路 · 仅 TCP · ${new Date(subscription.relayExpires * 1000).toLocaleString("zh-CN", { hour12: false })} 到期`
+      : nodeSummary(matchingNodes(subscription.mode, subscription.nodeIds || [], subscription.tags || [])));
     card.append(heading, detail);
     if (subscription.mode === "tags") {
       const labels = element("div", "tag-list");
@@ -803,13 +806,13 @@ function renderSubscriptionList() {
     }
     const management = element("div", "subscription-management");
     management.append(
-      button("编辑", "compact", () => openSubscription(subscription)),
+      isRelay ? button("追加线路", "compact", () => openRelay(subscription)) : button("编辑", "compact", () => openSubscription(subscription)),
       button("重置链接", "compact", () => openConfirmation("重置订阅链接", `重置「${subscription.name}」后，所有旧订阅地址都会失效。`, "重置链接", async () => {
         Object.assign(subscription, await request(`/subscriptions/${subscription.id}/rotate`, "POST", {}));
         renderSubscriptionList();
         return "订阅链接已重置";
       })),
-      button("删除", "compact danger-text", () => openConfirmation("删除订阅", `删除「${subscription.name}」后，所有订阅地址都会失效。`, "删除", async () => {
+      button("删除", "compact danger-text", () => openConfirmation("删除订阅", isRelay ? "删除后将立即断开这份订阅的所有中转线路。" : `删除「${subscription.name}」后，所有订阅地址都会失效。`, "删除", async () => {
         await request(`/subscriptions/${subscription.id}`, "DELETE");
         state.subscriptions = state.subscriptions.filter(item => item.id !== subscription.id);
         render();
@@ -1439,6 +1442,96 @@ byId("clear-selection").addEventListener("click", () => {
   renderSelection();
 });
 byId("create-selected").addEventListener("click", () => openSubscription(undefined, [...state.selected]));
+const relayDialog = byId("relay-dialog");
+const relayForm = byId("relay-form");
+const relaySubmit = byId("relay-submit");
+let relayID = 0;
+
+function setRelayBatch(id) {
+  relayID = id;
+  relayForm.elements.name.disabled = !!id;
+  relayForm.elements.minutes.disabled = !!id;
+  byId("relay-title").textContent = id ? "追加中转线路" : "临时中转";
+  relaySubmit.textContent = id ? "检测并追加" : "检测并生成订阅";
+  byId("relay-close").textContent = id ? "查看订阅" : "关闭";
+}
+
+async function openRelay(subscription) {
+  relayForm.reset();
+  byId("relay-result").hidden = true;
+  feedback(relayForm.querySelector("[data-error]"));
+  setRelayBatch(subscription?.id || 0);
+  if (subscription) {
+    relayForm.elements.name.value = subscription.name;
+    relayForm.elements.minutes.value = Math.max(0, Math.ceil((subscription.relayExpires * 1000 - Date.now()) / 60000));
+  }
+  relaySubmit.disabled = true;
+  const status = byId("relay-status");
+  status.textContent = "正在读取中转设置…";
+  relayDialog.showModal();
+  try {
+    const { address } = await request("/relays");
+    if (!address) {
+      status.textContent = "尚未启用。在服务器设置 RXCONTROL_RELAY_ADDR 为公网主机:UDP端口，重启 RXControl 后即可使用。";
+      return;
+    }
+    status.textContent = `Hysteria2 · ${address} · 仅转发 TCP。追加线路不会延长有效期。`;
+    relaySubmit.disabled = false;
+    relayForm.elements.text.focus();
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+byId("create-relay").addEventListener("click", () => openRelay());
+relayDialog.addEventListener("close", () => {
+  relayForm.reset();
+  byId("relay-lines").replaceChildren();
+  byId("relay-status").textContent = "";
+  relayID = 0;
+});
+
+relayForm.addEventListener("submit", event => {
+  event.preventDefault();
+  if (relaySubmit.disabled) return;
+  runDialogAction(relayForm, async () => {
+    const { text, name, mode, minutes } = relayForm.elements;
+    const lines = text.value.split("\n");
+    byId("relay-result").hidden = true;
+    relaySubmit.textContent = "正在检测…";
+    text.readOnly = name.readOnly = minutes.readOnly = mode.disabled = true;
+    try {
+      const result = await request("/relays", "POST", {
+        text: text.value, mode: mode.value, name: name.value, minutes: Number(minutes.value), id: relayID,
+      });
+      if (!relayDialog.open) return;
+      const failed = result.results.filter(item => item.reason);
+      text.value = failed.map(item => lines[item.line - 1]).join("\n");
+      setRelayBatch(result.id);
+      if (result.added) {
+        resetSubscriptionFilters();
+        await reload();
+      }
+      if (!failed.length && result.id) {
+        relayDialog.close();
+        const types = ["socks5", "http"].map(kind => {
+          const count = result.results.filter(item => item.kind === kind && !item.duplicate).length;
+          return count ? `${kind.toUpperCase()} × ${count}` : "";
+        }).filter(Boolean).join("，");
+        notify(result.added ? `已添加 ${types}，订阅链接可直接复制` : "这些线路已在订阅中");
+        return;
+      }
+      byId("relay-summary").textContent = `已添加 ${result.added} 条 · 请修正输入框中剩余的 ${failed.length} 条后重试`;
+      byId("relay-lines").replaceChildren(...result.results.map(item =>
+        element("li", "", `第 ${item.line} 行 · ${item.duplicate ? "已跳过重复行" : item.reason || item.kind.toUpperCase()}`)));
+      byId("relay-result").hidden = false;
+    } finally {
+      text.readOnly = name.readOnly = minutes.readOnly = mode.disabled = false;
+      setRelayBatch(relayID);
+    }
+  });
+});
+
 byId("create-subscription").addEventListener("click", () => openSubscription());
 byId("subscription-search").addEventListener("input", renderSubscriptionList);
 byId("subscription-mode").addEventListener("change", renderSubscriptionList);

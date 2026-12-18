@@ -32,13 +32,15 @@ type nodeRecord struct {
 }
 
 type subscription struct {
-	ID        int64
-	Name      string
-	Mode      string
-	NodeIDs   []int64
-	Tags      []string
-	Token     string
-	CreatedAt string
+	RelayExpires int64
+	RelayCount   int
+	ID           int64
+	Name         string
+	Mode         string
+	NodeIDs      []int64
+	Tags         []string
+	Token        string
+	CreatedAt    string
 }
 
 var errNodeMissing = errors.New("所选节点已被删除，请重新选择")
@@ -89,6 +91,10 @@ func openStore(path string) (*store, error) {
 			id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
 			mode TEXT NOT NULL CHECK(mode IN ('all','selected','tags')), tags TEXT NOT NULL,
 			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+		);
+		CREATE TABLE IF NOT EXISTS relay_batches (
+			subscription_id INTEGER PRIMARY KEY REFERENCES subscriptions(id) ON DELETE CASCADE,
+			expires INTEGER NOT NULL, routes TEXT NOT NULL
 		);
 		CREATE TABLE IF NOT EXISTS subscription_nodes (
 			subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
@@ -247,11 +253,15 @@ func oneRow(result sql.Result, err error) error {
 }
 
 func (s *store) subscriptions(ctx context.Context, id int64) ([]subscription, error) {
-	query := `SELECT s.id,s.name,s.mode,s.tags,s.token,s.created_at,m.node_id
-		FROM subscriptions s LEFT JOIN subscription_nodes m ON m.subscription_id=s.id`
+	query := `SELECT s.id,s.name,s.mode,s.tags,s.token,s.created_at,m.node_id,
+            COALESCE(b.expires,0),COALESCE(json_array_length(b.routes),0)
+        FROM subscriptions s
+        LEFT JOIN relay_batches b ON b.subscription_id=s.id
+        LEFT JOIN subscription_nodes m ON m.subscription_id=s.id
+        WHERE (b.expires IS NULL OR b.expires>unixepoch())`
 	var params []any
 	if id > 0 {
-		query += " WHERE s.id=?"
+		query += " AND s.id=?"
 		params = append(params, id)
 	}
 	rows, err := s.db.QueryContext(ctx, query+" ORDER BY s.id DESC,m.position", params...)
@@ -264,7 +274,7 @@ func (s *store) subscriptions(ctx context.Context, id int64) ([]subscription, er
 		var item subscription
 		var tags string
 		var member sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.Name, &item.Mode, &tags, &item.Token, &item.CreatedAt, &member); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.Mode, &tags, &item.Token, &item.CreatedAt, &member, &item.RelayExpires, &item.RelayCount); err != nil {
 			return nil, err
 		}
 		if len(items) == 0 || items[len(items)-1].ID != item.ID {
@@ -299,7 +309,7 @@ func (s *store) saveSubscription(ctx context.Context, item subscription) (int64,
 			return 0, err
 		}
 	} else {
-		err := oneRow(tx.ExecContext(ctx, "UPDATE subscriptions SET name=?,mode=?,tags=? WHERE id=?",
+		err := oneRow(tx.ExecContext(ctx, "UPDATE subscriptions SET name=?,mode=?,tags=? WHERE id=? AND id NOT IN (SELECT subscription_id FROM relay_batches)",
 			item.Name, item.Mode, encodeTags(item.Tags), item.ID))
 		if err != nil {
 			return 0, err
@@ -329,7 +339,7 @@ func (s *store) deleteSubscription(ctx context.Context, id int64) error {
 	return oneRow(s.db.ExecContext(ctx, "DELETE FROM subscriptions WHERE id=?", id))
 }
 
-func (s *store) feed(ctx context.Context, token string) ([]nodeRecord, error) {
+func (s *store) feed(ctx context.Context, token string, relay *relayService) ([]nodeRecord, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -337,9 +347,13 @@ func (s *store) feed(ctx context.Context, token string) ([]nodeRecord, error) {
 	defer tx.Rollback()
 	var item subscription
 	var tags string
-	if err := tx.QueryRowContext(ctx, "SELECT id,mode,tags FROM subscriptions WHERE token=?", token).
-		Scan(&item.ID, &item.Mode, &tags); err != nil {
+	var expires int64
+	if err := tx.QueryRowContext(ctx, "SELECT s.id,s.mode,s.tags,COALESCE(b.expires,0) FROM subscriptions s LEFT JOIN relay_batches b ON b.subscription_id=s.id WHERE s.token=?", token).
+		Scan(&item.ID, &item.Mode, &tags, &expires); err != nil {
 		return nil, err
+	}
+	if expires != 0 {
+		return relay.feed(ctx, tx, item.ID, expires)
 	}
 	var rows *sql.Rows
 	switch item.Mode {

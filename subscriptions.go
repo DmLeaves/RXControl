@@ -14,6 +14,8 @@ import (
 )
 
 type subscriptionView struct {
+	RelayExpires    int64    `json:"relayExpires,omitempty"`
+	RelayCount      int      `json:"relayCount,omitempty"`
 	ID              int64    `json:"id"`
 	Name            string   `json:"name"`
 	Mode            string   `json:"mode"`
@@ -27,7 +29,11 @@ type subscriptionView struct {
 
 func (a *app) subscriptionView(item subscription) subscriptionView {
 	prefix := a.publicURL + "/s/" + item.Token + "/"
+	if item.RelayExpires != 0 {
+		item.Mode = "relay"
+	}
 	return subscriptionView{
+		RelayExpires: item.RelayExpires, RelayCount: item.RelayCount,
 		ID: item.ID, Name: item.Name, Mode: item.Mode, NodeIDs: item.NodeIDs, Tags: item.Tags,
 		V2RayNURL: prefix + "v2rayn", ClashURL: prefix + "clash.yaml",
 		ShadowrocketURL: prefix + "shadowrocket", CreatedAt: item.CreatedAt,
@@ -132,7 +138,17 @@ func (a *app) saveSubscription(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) deleteSubscription(w http.ResponseWriter, r *http.Request) {
 	if id, ok := recordID(w, r); ok {
-		writeMutation(w, a.store.deleteSubscription(r.Context(), id))
+		if a.relay != nil {
+			a.relay.mu.Lock()
+		}
+		err := a.store.deleteSubscription(r.Context(), id)
+		if a.relay != nil {
+			if err == nil {
+				a.relay.revoke(id)
+			}
+			a.relay.mu.Unlock()
+		}
+		writeMutation(w, err)
 	}
 }
 
@@ -169,7 +185,7 @@ func (a *app) getFeed(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	nodes, err := a.store.feed(r.Context(), token)
+	nodes, err := a.store.feed(r.Context(), token, a.relay)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return

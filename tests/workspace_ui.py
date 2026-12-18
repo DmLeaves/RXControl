@@ -44,6 +44,17 @@ def run(browser):
             return r.fulfill(path=WEB / path.split("/")[-1])
         if path == "/api/nodes" and failed:
             return r.fulfill(status=503, json={"error": "稍后再试"})
+        if path == "/api/relays":
+            if r.request.method == "GET":
+                return r.fulfill(json={"address": "relay.test:34567"})
+            data = r.request.post_data_json
+            mutations.append((path, data))
+            if not data["id"]:
+                subs.insert(0, {"id": 3, "mode": "relay", "name": data["name"], "relayExpires": 1900000000, "relayCount": 2})
+                return r.fulfill(json={"id": 3, "added": 2, "results": [
+                    {"line": 1, "kind": "http"}, {"line": 2, "reason": "格式无效"}, {"line": 3, "kind": "socks5"}]})
+            subs[0]["relayCount"] = 3
+            return r.fulfill(json={"id": 3, "added": 1, "results": [{"line": 1, "kind": "http"}]})
         if r.request.method != "GET":
             mutations.append((path, r.request.post_data_json))
             return r.fulfill(json={})
@@ -121,6 +132,26 @@ def run(browser):
     find("#subscription-search").fill("不存在")
     find("#subscription-empty-action").click()
     expect(find("#subscription-list article")).to_have_count(2)
+    page.set_viewport_size({"width": 360, "height": 780})
+    find("#create-relay").click()
+    expect(find("#relay-submit")).to_be_enabled()
+    expect(find("#relay-status")).to_contain_text("relay.test")
+    assert find("#relay-dialog").evaluate("e => e.scrollWidth <= e.clientWidth")
+    find("#relay-form textarea").fill("proxy.test:1234:a:pw\ninvalid\nproxy.test:1234:b:pw")
+    find("#relay-submit").click()
+    expect(find("#relay-summary")).to_contain_text("已添加 2 条")
+    expect(find("#relay-form textarea")).to_have_value("invalid")
+    find("#relay-form textarea").fill("proxy.test:1234:c:pw")
+    find("#relay-submit").click()
+    expect(find("#relay-dialog")).to_be_hidden()
+    assert mutations[-1][1]["id"] == 3 and mutations[-2][1]["mode"] == "auto"
+    find("#subscription-mode").select_option("relay")
+    expect(find("#subscription-list article")).to_have_count(1)
+    expect(find("#subscription-list")).to_contain_text("3 条 Hysteria2")
+    find("#subscription-list").get_by_text("追加线路").click()
+    expect(find("#relay-form textarea")).to_have_value("")
+    find("#relay-close").click()
+    page.set_viewport_size({"width": 1360, "height": 824})
     find("[data-page=nodes]").click()
     expect(find("#workspace")).to_have_attribute("aria-busy", "false")
     failed = True

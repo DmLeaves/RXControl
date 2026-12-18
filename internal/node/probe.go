@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	quic "github.com/quic-go/quic-go"
+	quic "github.com/apernet/quic-go"
 )
 
 // ErrProbeUnsupported distinguishes an intentionally skipped node from a failed probe.
@@ -34,14 +34,14 @@ func (p Profile) ProbeWithAddress(ctx context.Context) (time.Duration, netip.Add
 }
 
 func (p Profile) probe(ctx context.Context, resolveUnsupported bool) (time.Duration, netip.Addr, error) {
-	if p.Port < 1 || p.Port > 65535 || !validServer(p.Server) {
+	if p.Port < 1 || p.Port > 65535 || !ValidServer(p.Server) {
 		return 0, netip.Addr{}, fmt.Errorf("%w：地址或端口无效", ErrProbeUnsupported)
 	}
 	config, transportErr := p.probeTransport()
 	if transportErr != nil && !resolveUnsupported {
 		return 0, netip.Addr{}, transportErr
 	}
-	addresses, err := lookupProbeAddresses(ctx, p.Server)
+	addresses, err := LookupProbeAddresses(ctx, p.Server)
 	if err != nil {
 		return 0, netip.Addr{}, err
 	}
@@ -103,7 +103,7 @@ func (p Profile) probeTLSConfig() (*tls.Config, error) {
 		return nil, fmt.Errorf("%w：无法使用此 QUIC SNI 设置", ErrProbeUnsupported)
 	}
 	serverName := strings.TrimSuffix(firstNonEmpty(q("sni"), q("servername"), p.Server), ".")
-	if !validServer(serverName) || strings.Contains(serverName, "%") {
+	if !ValidServer(serverName) || strings.Contains(serverName, "%") {
 		return nil, fmt.Errorf("%w：QUIC SNI 无效", ErrProbeUnsupported)
 	}
 	alpn := splitList(firstNonEmpty(q("alpn"), "h3"))
@@ -172,7 +172,8 @@ func probeQUIC(ctx context.Context, endpoint netip.AddrPort, config *tls.Config)
 	return err
 }
 
-func lookupProbeAddresses(ctx context.Context, server string) ([]netip.Addr, error) {
+// LookupProbeAddresses resolves a public endpoint and rejects non-public answers.
+func LookupProbeAddresses(ctx context.Context, server string) ([]netip.Addr, error) {
 	if literal, err := netip.ParseAddr(server); err == nil {
 		return vetProbeAddresses([]netip.Addr{literal})
 	}

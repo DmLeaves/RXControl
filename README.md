@@ -4,7 +4,7 @@ RXControl 是一个自托管的代理节点管理后台。批量导入分享链�
 
 ## 启动
 
-使用 Go 1.22 或更新版本启动 RXControl。
+使用 Go 1.26 或更新版本启动 RXControl。
 
 ```bash
 git clone https://github.com/DmLeaves/RXControl.git
@@ -82,6 +82,23 @@ ssh -N -L 8080:127.0.0.1:8080 user@your-server
 
 订阅地址自带访问令牌，持有地址的人可以读取订阅中的节点凭据。发错地址时，可以重新生成令牌使旧地址失效。
 
+## 临时中转订阅
+
+在「订阅管理 → 临时中转」粘贴 1–12 条代理，每行一条。默认逐条尝试 SOCKS5 和 HTTP CONNECT，经上游向 `example.com:443` 建立 TCP 隧道后立即关闭。此步骤可能消耗供应商配额或开始会话计时，目标被上游限制时也可能检测失败。可以手动指定一种协议。
+
+```text
+proxy.example.com:1111:account-a:password-a
+proxy.example.com:1111:account-b:password-b
+[2001:db8::1]:1080:account-c:password-c
+```
+
+检测通过的线路按原顺序编号，合并成一份订阅。相同主机、端口、账号和密码的记录只保留一条。密码可含冒号，IPv6 地址需要方括号。修正检测失败的行后可直接追加到同一份订阅。也可以随时在订阅卡片点「追加线路」，然后在客户端刷新原订阅地址。临时线路独立于普通节点池，不会被「全部节点」订阅收录。
+
+- 服务默认关闭。使用 systemd 时，在 `/etc/rxcontrol.env` 设置 `RXCONTROL_RELAY_ADDR=relay.example.com:35443`，将示例域名换成能直达 RXControl 服务器的域名或公网 IP，放通对应 UDP 端口，执行 `sudo systemctl restart rxcontrol`。此端口独立于面板 HTTPS 反代，所有中转线路共用一个监听器。
+- 客户端通过 Hysteria2（QUIC/UDP）连接 RXControl 内置的 Hysteria2 核心。仅转发 TCP，按线路密钥选择上游，连接失败时不会回退直连。服务首次启用时生成自签证书，订阅携带 SHA-256 指纹，请使用支持校验指纹的客户端。
+- 有效期默认 60 分钟，可设为 1–10080 分钟。追加线路沿用原到期时间。删除或到期会吊销线路密钥并关闭现有隧道，过期数据每 15 秒清理一次。「重置链接」只撤销旧订阅地址，已导入的线路仍然有效。
+- 请通过 HTTPS 或本机访问面板。上游认证为明文，使用可信代理。订阅不含上游账号密码。为支持重启恢复，上游凭据以明文保存在 SQLite 中，请妥善保护数据目录、`relay.pem` 和备份。
+
 ## 外部节点注册
 
 在后台「节点设置 → 生成 Rx-ui 无面板部署命令」中选择协议和启动方式，按需填写 SNI、端口等参数，再复制命令或下载脚本。命令会附带独立签发的 24 小时登记令牌。以 root 在节点服务器运行，启动后的节点会登记到当前 RXControl。命令与下载文件均包含令牌。
@@ -119,6 +136,7 @@ curl --request POST 'https://sub.example.com/api/nodes/register' \
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
+| `RXCONTROL_RELAY_ADDR` | 关闭 | 中转服务器公网地址和 UDP 端口 |
 | `RXCONTROL_ADDR` | `127.0.0.1:8080` | HTTP 监听地址 |
 | `RXCONTROL_DATA_DIR` | `./data` | SQLite 数据目录，保存节点、订阅和管理员绑定信息 |
 | `RXCONTROL_PUBLIC_URL` | 当前访问地址 | 订阅链接的公开访问地址，例如 `https://sub.example.com` |
