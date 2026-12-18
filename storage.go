@@ -96,7 +96,13 @@ func openStore(path string) (*store, error) {
 			subscription_id INTEGER PRIMARY KEY REFERENCES subscriptions(id) ON DELETE CASCADE,
 			expires INTEGER NOT NULL, routes TEXT NOT NULL
 		);
-		CREATE TABLE IF NOT EXISTS subscription_nodes (
+		CREATE TABLE IF NOT EXISTS wireguard_peers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subscription_id INTEGER NOT NULL REFERENCES relay_batches(subscription_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL, private_key BLOB NOT NULL,
+            UNIQUE(subscription_id,position)
+        );
+        CREATE TABLE IF NOT EXISTS subscription_nodes (
 			subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
 			node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
 			position INTEGER NOT NULL, PRIMARY KEY(subscription_id,node_id)

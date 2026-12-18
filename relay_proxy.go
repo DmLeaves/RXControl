@@ -26,6 +26,26 @@ type upstream struct {
 }
 
 func parseUpstream(line string) (upstream, bool) {
+	// Parse the original format first so '@' inside an existing password is preserved.
+	if u, ok := parseHostFirst(line); ok {
+		return u, true
+	}
+	i := strings.LastIndexByte(line, '@')
+	if i < 1 {
+		return upstream{}, false
+	}
+	user, password, ok := strings.Cut(line[:i], ":")
+	if !ok {
+		return upstream{}, false
+	}
+	host, port, err := net.SplitHostPort(line[i+1:])
+	if err != nil || strings.Contains(host, "%") {
+		return upstream{}, false
+	}
+	return checkedUpstream(host, port, user, password)
+}
+
+func parseHostFirst(line string) (upstream, bool) {
 	host, rest, ok := strings.Cut(line, ":")
 	if strings.HasPrefix(line, "[") {
 		host, rest, ok = strings.Cut(line[1:], "]:")
@@ -34,14 +54,18 @@ func parseUpstream(line string) (upstream, bool) {
 		}
 	}
 	fields := strings.SplitN(rest, ":", 3)
-	if !ok || len(fields) != 3 || !node.ValidServer(host) || strings.Contains(host, "%") {
+	if !ok || len(fields) != 3 {
 		return upstream{}, false
 	}
-	port, err := strconv.ParseUint(fields[0], 10, 16)
-	if err != nil || port == 0 || !validLabel(fields[1], 255) || !validLabel(fields[2], 255) || len(fields[1]) > 255 || len(fields[2]) > 255 {
+	return checkedUpstream(host, fields[0], fields[1], fields[2])
+}
+
+func checkedUpstream(host, rawPort, user, password string) (upstream, bool) {
+	port, err := strconv.ParseUint(rawPort, 10, 16)
+	if err != nil || port == 0 || !node.ValidServer(host) || strings.Contains(host, "%") || !validLabel(user, 255) || !validLabel(password, 255) || len(user) > 255 || len(password) > 255 {
 		return upstream{}, false
 	}
-	return upstream{strings.ToLower(host), int(port), fields[1], fields[2]}, true
+	return upstream{strings.ToLower(host), int(port), user, password}, true
 }
 
 // Resolve on each connection, then dial the vetted literal to prevent DNS rebinding.

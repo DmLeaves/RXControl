@@ -804,6 +804,7 @@ function renderSubscriptionList() {
       copyButton.disabled = !url;
       actions.append(copyButton);
     }
+    if (isRelay) actions.append(button("WireGuard 扫码", "primary", () => openWireGuard(subscription)));
     const management = element("div", "subscription-management");
     management.append(
       isRelay ? button("追加线路", "compact", () => openRelay(subscription)) : button("编辑", "compact", () => openSubscription(subscription)),
@@ -1442,6 +1443,75 @@ byId("clear-selection").addEventListener("click", () => {
   renderSelection();
 });
 byId("create-selected").addEventListener("click", () => openSubscription(undefined, [...state.selected]));
+const wgDialog = byId("wg-dialog");
+const wgLine = byId("wg-line");
+const wgQR = byId("wg-qr");
+const wgDownload = byId("wg-download");
+let wgSubscription;
+let wgRequest = 0;
+let wgProfile;
+let wgExpiry;
+
+function clearWGProfile() {
+  wgRequest++;
+  clearTimeout(wgExpiry);
+  wgProfile = undefined;
+  wgQR.hidden = true;
+  wgQR.removeAttribute("src");
+  wgDownload.disabled = true;
+  byId("wg-status").textContent = "";
+  feedback(byId("wg-error"));
+}
+
+async function showWGProfile() {
+  clearWGProfile();
+  const seq = wgRequest;
+  const line = Number(wgLine.value);
+  byId("wg-status").textContent = "正在生成二维码…";
+  try {
+    const profile = await request(`/relays/${wgSubscription.id}/wireguard`, "POST", { line });
+    if (!wgDialog.open || seq !== wgRequest) return;
+    const expiry = new Date(profile.expires * 1000);
+    byId("wg-status").textContent = `${expiry.toLocaleString("zh-CN", { hour12: false })} 到期`;
+    wgQR.src = profile.qr;
+    wgQR.hidden = false;
+    wgProfile = profile.config;
+    wgDownload.disabled = false;
+    wgExpiry = setTimeout(() => {
+      clearWGProfile();
+      feedback(byId("wg-error"), "该订阅已过期，请重新创建。");
+    }, Math.max(0, expiry.getTime() - Date.now()));
+  } catch (error) {
+    if (seq !== wgRequest) return;
+    byId("wg-status").textContent = "";
+    feedback(byId("wg-error"), error.message);
+  }
+}
+
+function openWireGuard(subscription) {
+  wgSubscription = subscription;
+  wgLine.replaceChildren(...Array.from({ length: subscription.relayCount }, (_, i) =>
+    new Option(`${subscription.name}-${String(i + 1).padStart(2, "0")}`, String(i + 1))));
+  wgDialog.showModal();
+  showWGProfile();
+}
+
+wgLine.addEventListener("change", showWGProfile);
+wgDialog.addEventListener("close", () => {
+  clearWGProfile();
+  wgSubscription = undefined;
+  wgLine.replaceChildren();
+});
+wgDownload.addEventListener("click", () => {
+  if (!wgProfile) return;
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(new Blob([wgProfile], { type: "application/octet-stream" }));
+  link.href = url;
+  link.download = `RXC-${wgSubscription.id}-${wgLine.value}.conf`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+});
+
 const relayDialog = byId("relay-dialog");
 const relayForm = byId("relay-form");
 const relaySubmit = byId("relay-submit");
@@ -1470,12 +1540,12 @@ async function openRelay(subscription) {
   status.textContent = "正在读取中转设置…";
   relayDialog.showModal();
   try {
-    const { address } = await request("/relays");
+    const { address, wireguard } = await request("/relays");
     if (!address) {
       status.textContent = "尚未启用。在服务器设置 RXCONTROL_RELAY_ADDR 为公网主机:UDP端口，重启 RXControl 后即可使用。";
       return;
     }
-    status.textContent = `Hysteria2 · ${address} · 仅转发 TCP。追加线路不会延长有效期。`;
+    status.textContent = `Hysteria2 · ${address} · 仅转发 TCP。${wireguard ? "生成后可在订阅卡片查看 WireGuard 二维码。" : ""}追加线路不会延长有效期。`;
     relaySubmit.disabled = false;
     relayForm.elements.text.focus();
   } catch (error) {

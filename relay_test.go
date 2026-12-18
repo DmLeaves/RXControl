@@ -17,6 +17,14 @@ import (
 )
 
 func TestRelayInput(t *testing.T) {
+	a, ok := parseUpstream("user:p:a@ss@Proxy.test:1111")
+	b, ok2 := parseUpstream("proxy.test:1111:user:p:a@ss")
+	if !ok || !ok2 || a != b || a.Password != "p:a@ss" {
+		t.Fatal("credential first or mixed syntax")
+	}
+	if v, ok := parseUpstream("user:123456@[2001:db8::1]:8080"); !ok || v.Host != "2001:db8::1" || v.Password != "123456" {
+		t.Fatal("credential first IPv6")
+	}
 	u, ok := parseUpstream("[2001:db8::1]:1111:username:p:a:ss")
 	if !ok || u.Password != "p:a:ss" || u.Host != "2001:db8::1" {
 		t.Fatal("IPv6 or password parsing")
@@ -149,7 +157,7 @@ func TestRelayBatchEndToEnd(t *testing.T) {
 		Added   int
 		Results []relayResult
 	}
-	in := relayInput{Name: "临时测试", Mode: "auto", Minutes: 15, Text: "bad\nhttp.test:1111:alpha:fixture-secret\r\n\nsocks.test:1111:beta:fixture-secret\nhttp.test:1111:alpha:fixture-secret\nhttp.test:1111:gamma:fixture-secret\nhttp.test:1111:bad:wrong"}
+	in := relayInput{Name: "临时测试", Mode: "auto", Minutes: 15, Text: "bad\nhttp.test:1111:alpha:fixture-secret\r\n\nbeta:fixture-secret@socks.test:1111\nalpha:fixture-secret@http.test:1111\nhttp.test:1111:gamma:fixture-secret\nhttp.test:1111:bad:wrong"}
 	resp := f.call("POST", "/api/relays", in, 200, &result)
 	if strings.Contains(resp.Body.String(), "fixture-secret") || result.ID == 0 || result.Added != 3 || len(result.Results) != 6 || !result.Results[3].Duplicate || result.Results[2].Kind != "socks5" || result.Results[1].Kind != "http" || result.Results[5].Reason == "" {
 		t.Fatal("batch result", resp.Body)

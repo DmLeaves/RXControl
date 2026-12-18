@@ -43,6 +43,7 @@ type relayService struct {
 	mu        sync.RWMutex
 	addr, pin string
 	core      server.Server
+	wg        *wgService
 	routes    map[string]activeRoute
 	batches   map[int64]context.CancelFunc
 	resolve   func(context.Context, upstream) (string, error)
@@ -169,6 +170,9 @@ func (r *relayService) activate(id, expires int64, routes []relayRoute) {
 func (r *relayService) revoke(id int64) {
 	if cancel := r.batches[id]; cancel != nil {
 		cancel()
+		if r.wg != nil {
+			r.wg.removeBatch(id)
+		}
 		delete(r.batches, id)
 		for key, item := range r.routes {
 			if item.id == id {
@@ -181,9 +185,12 @@ func (r *relayService) revoke(id int64) {
 func (r *relayService) close() {
 	r.core.Close()
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	for id := range r.batches {
 		r.revoke(id)
+	}
+	r.mu.Unlock()
+	if r.wg != nil {
+		r.wg.close()
 	}
 }
 

@@ -265,6 +265,8 @@ tbody tr.selected td { background: #202f2a; }
 .login-card .brand { margin-bottom: 27px; }
 .login-card h1 { margin-bottom: 19px; font-size: 25px; }
 .login-feedback { margin-top: 13px; }
+#wg-dialog .field, #wg-dialog .form-grid { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+#wg-qr { image-rendering: pixelated; }
 .enrollment-qr { max-width: 100%; height: auto; margin: 0 auto; border-radius: 7px; padding: 8px; background: #fff; }
 
 dialog { width: min(480px, calc(100% - 28px)); max-height: calc(100dvh - 28px); padding: 22px; border: 1px solid #476257; border-radius: 15px; background: var(--surface); color: var(--text); box-shadow: 0 24px 70px #040e0cb0; }

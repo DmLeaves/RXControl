@@ -34,7 +34,7 @@ func (a *app) relayStatus(w http.ResponseWriter, _ *http.Request) {
 	if a.relay != nil {
 		addr = a.relay.addr
 	}
-	writeJSON(w, 200, map[string]string{"address": addr})
+	writeJSON(w, 200, map[string]any{"address": addr, "wireguard": a.relay != nil && a.relay.wg != nil})
 }
 
 func (a *app) createRelay(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +66,7 @@ func (a *app) createRelay(w http.ResponseWriter, r *http.Request) {
 		item := relayResult{Line: i + 1, route: relayRoute{Upstream: u}}
 		switch {
 		case !valid:
-			item.Reason = "格式应为 主机:端口:账号:密码"
+			item.Reason = "请使用 主机:端口:账号:密码 或 账号:密码@主机:端口"
 		case seen[u]:
 			item.Duplicate = true
 		default:

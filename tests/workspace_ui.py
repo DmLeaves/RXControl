@@ -44,6 +44,10 @@ def run(browser):
             return r.fulfill(path=WEB / path.split("/")[-1])
         if path == "/api/nodes" and failed:
             return r.fulfill(status=503, json={"error": "稍后再试"})
+        if path == "/api/relays/3/wireguard":
+            line = r.request.post_data_json["line"]
+            return r.fulfill(json={"config": f"[Interface] test-{line}", "expires": 2000000000,
+                "qr": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a6sAAAAASUVORK5CYII="})
         if path == "/api/relays":
             if r.request.method == "GET":
                 return r.fulfill(json={"address": "relay.test:34567"})
@@ -148,6 +152,19 @@ def run(browser):
     find("#subscription-mode").select_option("relay")
     expect(find("#subscription-list article")).to_have_count(1)
     expect(find("#subscription-list")).to_contain_text("3 条 Hysteria2")
+    find("#subscription-list").get_by_text("WireGuard 扫码").click()
+    expect(find("#wg-qr")).to_be_visible()
+    expect(find("#wg-line option")).to_have_count(3)
+    assert find("#wg-dialog").evaluate("e => e.scrollWidth <= e.clientWidth")
+    find("#wg-line").select_option("2")
+    expect(find("#wg-download")).to_be_enabled()
+    with page.expect_download() as saved:
+        find("#wg-download").click()
+    assert saved.value.suggested_filename == "RXC-3-2.conf"
+    assert saved.value.path().read_text() == "[Interface] test-2"
+    find("#wg-dialog .icon-button").click()
+    expect(find("#wg-qr")).not_to_have_attribute("src", "data:image/png.*")
+    expect(find("#wg-download")).to_be_disabled()
     find("#subscription-list").get_by_text("追加线路").click()
     expect(find("#relay-form textarea")).to_have_value("")
     find("#relay-close").click()

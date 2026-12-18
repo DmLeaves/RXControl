@@ -84,11 +84,11 @@ ssh -N -L 8080:127.0.0.1:8080 user@your-server
 
 ## 临时中转订阅
 
-在「订阅管理 → 临时中转」粘贴 1–12 条代理，每行一条。默认逐条尝试 SOCKS5 和 HTTP CONNECT，经上游向 `example.com:443` 建立 TCP 隧道后立即关闭。此步骤可能消耗供应商配额或开始会话计时，目标被上游限制时也可能检测失败。可以手动指定一种协议。
+在「订阅管理 → 临时中转」粘贴 1–12 条代理，每行一条。支持混用 `账号:密码@主机:端口` 和 `主机:端口:账号:密码`。默认逐条尝试 SOCKS5 和 HTTP CONNECT，经上游向 `example.com:443` 建立 TCP 隧道后立即关闭。此步骤可能消耗供应商配额或开始会话计时，目标被上游限制时也可能检测失败。可以手动指定一种协议。
 
 ```text
 proxy.example.com:1111:account-a:password-a
-proxy.example.com:1111:account-b:password-b
+account-b:password-b@proxy.example.com:1111
 [2001:db8::1]:1080:account-c:password-c
 ```
 
@@ -98,6 +98,19 @@ proxy.example.com:1111:account-b:password-b
 - 客户端通过 Hysteria2（QUIC/UDP）连接 RXControl 内置的 Hysteria2 核心。仅转发 TCP，按线路密钥选择上游，连接失败时不会回退直连。服务首次启用时生成自签证书，订阅携带 SHA-256 指纹，请使用支持校验指纹的客户端。
 - 有效期默认 60 分钟，可设为 1–10080 分钟。追加线路沿用原到期时间。删除或到期会吊销线路密钥并关闭现有隧道，过期数据每 15 秒清理一次。「重置链接」只撤销旧订阅地址，已导入的线路仍然有效。
 - 请通过 HTTPS 或本机访问面板。上游认证为明文，使用可信代理。订阅不含上游账号密码。为支持重启恢复，上游凭据以明文保存在 SQLite 中，请妥善保护数据目录、`relay.pem` 和备份。
+
+### 手机 WireGuard 扫码
+
+在 `/etc/rxcontrol.env` 中同时配置两个不同的 UDP 端口，替换示例域名后放通端口并执行 `sudo systemctl restart rxcontrol`。使用内置的用户态 WireGuard，无需 root、系统 TUN 设备或额外的 sing-box 进程。
+
+```ini
+RXCONTROL_RELAY_ADDR=relay.example.com:35443
+RXCONTROL_WG_ADDR=relay.example.com:35444
+```
+
+打开临时订阅卡片上的「WireGuard 扫码」，选择要使用的线路。手机打开 WireGuard，点「＋ → 扫描二维码」，也可以下载 `.conf` 导入。多条线路共享一个 UDP 监听端口，每条线路使用独立的密钥和内网地址。首次查看时生成，重复查看或重启后保持不变。每份配置限一台设备同时使用。
+
+手机流量进入 WireGuard 后，TCP 连接走所选上游，DNS 由同一上游访问 Cloudflare DoH。其他 UDP 不转发。删除订阅或到期会同时撤销对应的 WireGuard 配置，重置订阅链接不会撤销。只有登录后的管理员能查看二维码及配置，公开订阅不包含 WireGuard 私钥。请保护二维码、配置文件、SQLite 数据库和数据目录下的 `wireguard.key`。
 
 ## 外部节点注册
 
@@ -136,6 +149,7 @@ curl --request POST 'https://sub.example.com/api/nodes/register' \
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
+| `RXCONTROL_WG_ADDR` | 关闭 | WireGuard 入口公网地址和 UDP 端口，需启用临时中转 |
 | `RXCONTROL_RELAY_ADDR` | 关闭 | 中转服务器公网地址和 UDP 端口 |
 | `RXCONTROL_ADDR` | `127.0.0.1:8080` | HTTP 监听地址 |
 | `RXCONTROL_DATA_DIR` | `./data` | SQLite 数据目录，保存节点、订阅和管理员绑定信息 |

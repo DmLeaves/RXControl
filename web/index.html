@@ -279,6 +279,18 @@ Content-Type: application/json
     </div>
   </dialog>
 
+  <dialog id="wg-dialog" aria-labelledby="wg-title">
+    <div class="form-grid">
+      <div class="dialog-heading"><h2 id="wg-title">WireGuard 扫码</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <label class="field">中转线路<select id="wg-line"></select></label>
+      <p class="muted" id="wg-status" role="status"></p>
+      <img id="wg-qr" class="enrollment-qr" width="320" alt="WireGuard 手机导入二维码" hidden>
+      <p class="feedback" id="wg-error" role="alert" hidden></p>
+      <small>在手机 WireGuard 点「＋ → 扫描二维码」。同一条线路共用一份密钥，请勿分享或在多台设备同时使用。仅转发 TCP 和 DNS。</small>
+      <div class="dialog-actions"><button class="button" type="button" data-close>关闭</button><button id="wg-download" type="button" class="button primary" disabled>下载 .conf</button></div>
+    </div>
+  </dialog>
+
   <dialog id="relay-dialog" class="wide-dialog" aria-labelledby="relay-title">
     <form id="relay-form" class="form-grid" autocomplete="off">
       <div class="dialog-heading"><h2 id="relay-title">临时中转</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
@@ -288,8 +300,8 @@ Content-Type: application/json
         <label class="field">有效期（分钟）<input name="minutes" type="number" step="1" value="60" min="1" max="10080" required></label>
       </div>
       <label class="field">上游协议<select name="mode"><option value="auto">自动检测 · SOCKS5 / HTTP CONNECT</option><option value="socks5">SOCKS5</option><option value="http">HTTP CONNECT</option></select></label>
-      <label class="field">批量粘贴代理<textarea name="text" rows="5" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="主机:端口:账号:密码&#10;主机:端口:账号:密码"></textarea>
-        <small>每行一条，最多 12 条。检测通过的线路将合并到一份订阅，重复行自动跳过。上游认证使用明文协议。</small>
+      <label class="field">批量粘贴代理<textarea name="text" rows="5" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="账号:密码@主机:端口&#10;主机:端口:账号:密码"></textarea>
+        <small>两种格式可混用，每行一条，最多 12 条。检测通过的线路将合并到一份订阅，重复行自动跳过。上游认证使用明文协议。</small>
       </label>
       <div id="relay-result" class="import-result" hidden><strong id="relay-summary" role="status"></strong><ul id="relay-lines"></ul></div>
       <p class="feedback" data-error role="alert" hidden></p>

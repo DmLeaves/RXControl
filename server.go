@@ -74,6 +74,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/node-settings/registration-token", a.requireAdmin(a.issueRegistrationToken))
 	mux.HandleFunc("DELETE /api/node-settings/registration-token", a.requireAdmin(a.revokeRegistrationToken))
 	mux.HandleFunc("POST /api/node-settings/deployment-token", a.requireAdmin(a.issueDeploymentToken))
+	mux.HandleFunc("POST /api/relays/{id}/wireguard", a.requireAdmin(a.wireGuardProfile))
 	mux.HandleFunc("POST /api/relays", a.requireAdmin(a.createRelay))
 	mux.HandleFunc("GET /api/relays", a.requireAdmin(a.relayStatus))
 	mux.HandleFunc("GET /api/subscriptions", a.requireAdmin(a.listSubscriptions))

@@ -51,6 +51,11 @@ func run() error {
 		}
 		app.relay = relay
 		defer relay.close()
+		if wgAddr := os.Getenv("RXCONTROL_WG_ADDR"); wgAddr != "" {
+			if err := relay.startWireGuard(store, dataDir, wgAddr); err != nil {
+				return fmt.Errorf("启动 WireGuard 失败: %w", err)
+			}
+		}
 	}
 	monitorContext, stopMonitor := context.WithCancel(context.Background())
 	app.tagTester.ctx = monitorContext
