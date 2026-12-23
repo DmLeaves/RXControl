@@ -107,7 +107,7 @@ func (w *wgService) restore(s *store) error {
 	w.relay.mu.Lock()
 	defer w.relay.mu.Unlock()
 	rows, err := s.db.Query(`SELECT p.id,p.private_key,json_extract(b.routes,'$['||p.position||'].Key')
- FROM wireguard_peers p JOIN relay_batches b ON b.subscription_id=p.subscription_id WHERE b.expires>unixepoch()`)
+ FROM wireguard_peers p JOIN relay_batches b ON b.subscription_id=p.subscription_id WHERE (b.expires<0 OR b.expires>unixepoch())`)
 	if err != nil {
 		return err
 	}
@@ -158,16 +158,24 @@ func (w *wgService) add(id int64, raw []byte, route activeRoute) (*wgPeer, error
 	return p, nil
 }
 
+func (w *wgService) removePeerID(id int64) {
+	p := w.peers[id]
+	if p == nil {
+		return
+	}
+	delete(w.peers, id)
+	delete(w.byIP, p.ipv4)
+	delete(w.byIP, p.ipv6)
+	p.dns.CloseIdleConnections()
+	_ = w.device.IpcSet(fmt.Sprintf("public_key=%x\nremove=true\n", p.publicKey))
+}
+
 func (w *wgService) removeBatch(batch int64) {
 	for id, p := range w.peers {
 		if p.route.id != batch {
 			continue
 		}
-		delete(w.peers, id)
-		delete(w.byIP, p.ipv4)
-		delete(w.byIP, p.ipv6)
-		p.dns.CloseIdleConnections()
-		_ = w.device.IpcSet(fmt.Sprintf("public_key=%x\nremove=true\n", p.publicKey))
+		w.removePeerID(id)
 	}
 }
 func (w *wgService) close() { w.device.Close() }
@@ -203,7 +211,11 @@ func (a *app) wireGuardProfile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "请选择中转线路")
 		return
 	}
-	profile, expires, err := a.relay.wg.profile(r.Context(), a.store, id, input.Line-1)
+	profile, expires, upstreamRaw, err := a.relay.wg.profile(r.Context(), a.store, id, input.Line-1)
+	if errors.Is(err, errWireGuardNotEnabled) {
+		writeError(w, 403, err.Error())
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, 404, "该中转线路不存在或已过期")
 		return
@@ -217,22 +229,27 @@ func (a *app) wireGuardProfile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "生成二维码失败")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"config": profile, "expires": expires, "qr": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)})
+	writeJSON(w, 200, map[string]any{"line": input.Line, "config": profile, "upstream": upstreamRaw, "expires": expires, "qr": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)})
 }
 
-func (w *wgService) profile(ctx context.Context, s *store, batch int64, pos int) (string, int64, error) {
+var errWireGuardNotEnabled = errors.New("该中转订阅未启用 WireGuard")
+
+func (w *wgService) profile(ctx context.Context, s *store, batch int64, pos int) (string, int64, string, error) {
 	w.relay.mu.Lock()
 	defer w.relay.mu.Unlock()
-	routes, expires, err := loadBatch(ctx, s.db, batch)
+	routes, expires, formats, err := loadBatch(ctx, s.db, batch)
 	if err != nil {
-		return "", 0, err
+		return "", 0, "", err
+	}
+	if !hasRelayFormat(formats, "wireguard") {
+		return "", 0, "", errWireGuardNotEnabled
 	}
 	if pos < 0 || pos >= len(routes) {
-		return "", 0, sql.ErrNoRows
+		return "", 0, "", sql.ErrNoRows
 	}
 	route, ok := w.relay.routes[routes[pos].Key]
-	if !ok || route.id != batch || route.ctx.Err() != nil || expires <= time.Now().Unix() {
-		return "", 0, sql.ErrNoRows
+	if !ok || route.id != batch || route.ctx.Err() != nil || (expires > 0 && expires <= time.Now().Unix()) {
+		return "", 0, "", sql.ErrNoRows
 	}
 	var id int64
 	var raw []byte
@@ -240,16 +257,16 @@ func (w *wgService) profile(ctx context.Context, s *store, batch int64, pos int)
 	if errors.Is(err, sql.ErrNoRows) {
 		raw, err = newWGKey()
 		if err != nil {
-			return "", 0, err
+			return "", 0, "", err
 		}
 		err = s.db.QueryRowContext(ctx, "INSERT INTO wireguard_peers(subscription_id,position,private_key) VALUES(?,?,?) RETURNING id", batch, pos, raw).Scan(&id)
 	}
 	if err != nil {
-		return "", 0, err
+		return "", 0, "", err
 	}
 	p, err := w.add(id, raw, route)
 	if err != nil {
-		return "", 0, err
+		return "", 0, "", err
 	}
 	return fmt.Sprintf(`[Interface]
 PrivateKey = %s
@@ -262,5 +279,5 @@ PublicKey = %s
 Endpoint = %s
 AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = 25
-`, base64.StdEncoding.EncodeToString(raw), p.ipv4, p.ipv6, w.publicKey, w.endpoint), expires, nil
+`, base64.StdEncoding.EncodeToString(raw), p.ipv4, p.ipv6, w.publicKey, w.endpoint), expires, routes[pos].Upstream.String(), nil
 }

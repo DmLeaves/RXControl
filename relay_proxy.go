@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -23,26 +24,79 @@ type upstream struct {
 	Host           string
 	Port           int
 	User, Password string
+	RotateURL      string `json:"RotateURL,omitempty"`
+}
+
+func (u upstream) String() string {
+	host := u.Host
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	if u.RotateURL != "" {
+		return fmt.Sprintf("%s:%d:%s:%s:%s", host, u.Port, u.User, u.Password, u.RotateURL)
+	}
+	return fmt.Sprintf("%s:%s@%s:%d", u.User, u.Password, host, u.Port)
+}
+
+func splitRotateSuffix(line string) (string, string, bool) {
+	markers := []string{":https://", ":http://", "：https://", "：http://", "|https://", "|http://"}
+	bestIdx := -1
+	bestOffset := 0
+	for _, m := range markers {
+		if idx := strings.Index(line, m); idx > 0 {
+			if bestIdx == -1 || idx < bestIdx {
+				bestIdx = idx
+				if strings.HasPrefix(m, "：") {
+					bestOffset = len("：")
+				} else {
+					bestOffset = 1
+				}
+			}
+		}
+	}
+	if bestIdx < 0 {
+		return line, "", true
+	}
+	base := strings.TrimSpace(line[:bestIdx])
+	rawURL := strings.TrimSpace(line[bestIdx+bestOffset:])
+	if len(rawURL) == 0 || len(rawURL) > 2048 || strings.IndexFunc(rawURL, unicode.IsControl) >= 0 {
+		return "", "", false
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return "", "", false
+	}
+	return base, rawURL, true
 }
 
 func parseUpstream(line string) (upstream, bool) {
-	// Parse the original format first so '@' inside an existing password is preserved.
-	if u, ok := parseHostFirst(line); ok {
-		return u, true
-	}
-	i := strings.LastIndexByte(line, '@')
-	if i < 1 {
-		return upstream{}, false
-	}
-	user, password, ok := strings.Cut(line[:i], ":")
+	base, rotateURL, ok := splitRotateSuffix(line)
 	if !ok {
 		return upstream{}, false
 	}
-	host, port, err := net.SplitHostPort(line[i+1:])
+	// Parse the original format first so '@' inside an existing password is preserved.
+	if u, ok := parseHostFirst(base); ok {
+		u.RotateURL = rotateURL
+		return u, true
+	}
+	i := strings.LastIndexByte(base, '@')
+	if i < 1 {
+		return upstream{}, false
+	}
+	user, password, ok := strings.Cut(base[:i], ":")
+	if !ok {
+		return upstream{}, false
+	}
+	host, port, err := net.SplitHostPort(base[i+1:])
 	if err != nil || strings.Contains(host, "%") {
 		return upstream{}, false
 	}
-	return checkedUpstream(host, port, user, password)
+	u, ok := checkedUpstream(host, port, user, password)
+	if !ok {
+		return upstream{}, false
+	}
+	u.RotateURL = rotateURL
+	return u, true
 }
 
 func parseHostFirst(line string) (upstream, bool) {
@@ -65,7 +119,7 @@ func checkedUpstream(host, rawPort, user, password string) (upstream, bool) {
 	if err != nil || port == 0 || !node.ValidServer(host) || strings.Contains(host, "%") || !validLabel(user, 255) || !validLabel(password, 255) || len(user) > 255 || len(password) > 255 {
 		return upstream{}, false
 	}
-	return upstream{strings.ToLower(host), int(port), user, password}, true
+	return upstream{Host: strings.ToLower(host), Port: int(port), User: user, Password: password}, true
 }
 
 // Resolve on each connection, then dial the vetted literal to prevent DNS rebinding.

@@ -94,7 +94,104 @@ func (s *store) migratePendingNodeTags(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := normalizeRelayDefaultTag(ctx, tx); err != nil {
+		return err
+	}
+	if err := pruneOrphanSubscriptionTags(ctx, tx); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func (s *store) batchUpdateNodeTags(ctx context.Context, nodeIDs []int64, mode string, tags []string, fromTag, toTag string) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	updated := 0
+	removeSet := make(map[string]bool, len(tags))
+	for _, t := range tags {
+		removeSet[t] = true
+	}
+
+	for _, id := range nodeIDs {
+		var raw string
+		err := tx.QueryRowContext(ctx, "SELECT tags FROM nodes WHERE id=?", id).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		var current []string
+		if err := json.Unmarshal([]byte(raw), &current); err != nil {
+			return 0, err
+		}
+
+		var next []string
+		switch mode {
+		case "add":
+			seen := make(map[string]bool, len(current)+len(tags))
+			for _, t := range current {
+				if !seen[t] {
+					next, seen[t] = append(next, t), true
+				}
+			}
+			for _, t := range tags {
+				if !seen[t] {
+					next, seen[t] = append(next, t), true
+				}
+			}
+			if len(next) > maxNodeTags {
+				return 0, fmt.Errorf("单个节点最多保留 %d 个标签", maxNodeTags)
+			}
+		case "remove":
+			for _, t := range current {
+				if !removeSet[t] {
+					next = append(next, t)
+				}
+			}
+		case "replace":
+			next = append([]string(nil), tags...)
+		case "rename":
+			seen := make(map[string]bool, len(current))
+			for _, t := range current {
+				if t == fromTag {
+					t = toTag
+				}
+				if t != "" && !seen[t] {
+					next, seen[t] = append(next, t), true
+				}
+			}
+		default:
+			return 0, errors.New("批量标签模式无效")
+		}
+
+		serialized := encodeTags(next)
+		if serialized == raw {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET tags=? WHERE id=?", serialized, id); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE node_auto_tags SET tags=COALESCE((
+				SELECT json_group_array(old.value) FROM json_each(node_auto_tags.tags) old
+				WHERE old.value IN (SELECT value FROM json_each(?))
+			), '[]') WHERE node_id=?`, serialized, id); err != nil {
+			return 0, err
+		}
+		updated++
+	}
+	if err := normalizeRelayDefaultTag(ctx, tx); err != nil {
+		return 0, err
+	}
+	if err := pruneOrphanSubscriptionTags(ctx, tx); err != nil {
+		return 0, err
+	}
+	return updated, tx.Commit()
 }
 
 func (s *store) editNode(ctx context.Context, id int64, name string, tags []string) error {
@@ -113,6 +210,12 @@ func (s *store) editNode(ctx context.Context, id int64, name string, tags []stri
 			SELECT json_group_array(old.value) FROM json_each(node_auto_tags.tags) old
 			WHERE old.value IN (SELECT value FROM json_each(?))
 		) WHERE node_id=?`, serialized, id); err != nil {
+		return err
+	}
+	if err := normalizeRelayDefaultTag(ctx, tx); err != nil {
+		return err
+	}
+	if err := pruneOrphanSubscriptionTags(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -172,6 +275,12 @@ func (s *store) applyTestTags(ctx context.Context, id int64, uri string, managed
 		}
 	}
 	if err := saveNodeNetwork(ctx, tx, id, geo, complete); err != nil {
+		return false, err
+	}
+	if err := normalizeRelayDefaultTag(ctx, tx); err != nil {
+		return false, err
+	}
+	if err := pruneOrphanSubscriptionTags(ctx, tx); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {

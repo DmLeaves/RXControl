@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#11191a">
+  <meta name="referrer" content="no-referrer">
+  <title>节点管理</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script src="/assets/portal.js" defer></script>
+</head>
+<body>
+  <p class="boot-state" id="portal-boot" role="status">正在打开页面…</p>
+
+  <main id="portal-login-view" class="login-view" hidden>
+    <section class="login-card" aria-labelledby="portal-login-title">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">RX</span><span id="portal-login-brand">节点管理</span></div>
+      <h1 id="portal-login-title">请输入访问密码</h1>
+      <form id="portal-login-form" class="form-grid">
+        <label class="field">访问密码<input id="portal-password" name="password" type="password" autocomplete="current-password" placeholder="输入管理员分配的密码" required></label>
+        <button type="submit" class="button primary">进入管理页</button>
+      </form>
+      <p class="feedback login-feedback" id="portal-login-error" role="alert" hidden></p>
+    </section>
+  </main>
+
+  <div id="portal-workspace" class="portal-shell" hidden>
+    <header class="portal-header">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">RX</span><span id="portal-title">节点管理</span></div>
+      <div class="portal-header-actions">
+        <div id="portal-scope-tags" class="tag-list"></div>
+        <button id="portal-refresh" class="button compact" type="button">刷新</button>
+        <button id="portal-logout" class="button compact" type="button">退出</button>
+      </div>
+    </header>
+
+    <main class="portal-content">
+      <p id="portal-error" class="feedback load-error" role="alert" hidden></p>
+      <div class="panel">
+        <div class="toolbar">
+          <div class="filters">
+            <label class="search-field">
+              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+              <input id="portal-search" type="search" aria-label="搜索节点" placeholder="搜索节点名称或标签">
+            </label>
+            <select id="portal-tag-filter" aria-label="按一级标签筛选" hidden><option value="">全部一级标签</option></select>
+            <select id="portal-subtag-filter" aria-label="按二级标签筛选"><option value="">全部二级标签</option></select>
+          </div>
+          <div class="selection-tools">
+            <span id="portal-count" class="muted" role="status"></span>
+            <span id="portal-selected-count" aria-live="polite"></span>
+            <button id="portal-clear-selection" class="button compact" type="button" hidden>取消选择</button>
+            <button id="portal-check-ips" class="button outlined" type="button">检测撞 IP</button>
+            <button id="portal-batch-subtags" class="button outlined" type="button" disabled>批量二级标签</button>
+            <button id="portal-batch-rotate" class="button primary" type="button" disabled>批量轮转 IP</button>
+          </div>
+        </div>
+        <p id="portal-dup-ip-alert" class="dup-ip-alert portal-dup-ip-alert" role="alert" hidden></p>
+
+        <div id="portal-table-wrap" class="table-wrap" hidden>
+          <table role="table">
+            <thead>
+              <tr>
+                <th class="check-cell" scope="col"><label class="select-all-label"><input id="portal-select-all" type="checkbox" aria-label="全选当前节点"><span>全选</span></label></th>
+                <th scope="col">节点名称</th>
+                <th scope="col">一级 / 二级标签</th>
+                <th scope="col">状态</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody id="portal-rows"></tbody>
+          </table>
+        </div>
+
+        <div id="portal-empty" class="empty" hidden>
+          <span class="empty-icon" aria-hidden="true">▦</span>
+          <h2 id="portal-empty-title">暂无可管理的节点</h2>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="portal-subtag-dialog" aria-labelledby="portal-subtag-title">
+    <form id="portal-subtag-form" class="form-grid" autocomplete="off">
+      <div class="dialog-heading"><h2 id="portal-subtag-title">编辑二级标签</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <p id="portal-subtag-summary" class="muted"></p>
+      <label class="field" id="portal-subtag-mode-field" hidden>操作方式
+        <select id="portal-subtag-mode">
+          <option value="add">批量添加二级标签</option>
+          <option value="remove">批量移除二级标签</option>
+          <option value="rename">批量修改二级标签（旧 → 新）</option>
+          <option value="replace">替换为指定二级标签（覆盖原有）</option>
+        </select>
+      </label>
+      <div id="portal-subtag-list-wrap" class="form-grid">
+        <label class="field">二级标签（备注）<input id="portal-subtag-input" placeholder="例如 张三使用，TikTok-01，备用（用逗号分隔）"><small id="portal-subtag-help">仅在当前子管理页内有效，不影响其他页面。</small></label>
+        <div id="portal-subtag-chips-wrap" hidden>
+          <small class="muted">点选已有二级标签快速填入：</small>
+          <div id="portal-subtag-chips" class="tag-list batch-tags-chips"></div>
+        </div>
+      </div>
+      <div id="portal-subtag-rename-wrap" class="deployment-grid" hidden>
+        <label class="field">原二级标签<select id="portal-subtag-from"></select></label>
+        <label class="field">修改为<input id="portal-subtag-to" maxlength="48" placeholder="输入新名称"></label>
+      </div>
+      <p class="feedback" id="portal-subtag-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-close>取消</button><button type="submit" id="portal-subtag-submit" class="button primary">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="portal-qr-dialog" aria-labelledby="portal-qr-title">
+    <div class="form-grid">
+      <div class="dialog-heading">
+        <div class="node-qr-head-left">
+          <select id="portal-qr-type" class="node-qr-type-select" aria-label="选择二维码类型">
+            <option value="wireguard">WireGuard 二维码</option>
+            <option value="link">节点分享链接二维码</option>
+          </select>
+          <h2 id="portal-qr-title" hidden>节点二维码</h2>
+        </div>
+        <button class="icon-button" type="button" data-close aria-label="关闭">×</button>
+      </div>
+      <p class="muted" id="portal-qr-meta"></p>
+      <div class="wg-stage">
+        <button id="portal-qr-prev" type="button" class="button wg-nav-btn" aria-label="上一个节点">‹</button>
+        <figure class="wg-figure">
+          <div class="wg-qr-box">
+            <img id="portal-qr-img" class="enrollment-qr" width="280" height="280" alt="节点二维码" hidden>
+            <span id="portal-qr-loading" class="muted" hidden>正在生成二维码…</span>
+          </div>
+          <figcaption id="portal-qr-caption" class="wg-caption"></figcaption>
+        </figure>
+        <button id="portal-qr-next" type="button" class="button wg-nav-btn" aria-label="下一个节点">›</button>
+      </div>
+      <p class="feedback" id="portal-qr-error" role="alert" hidden></p>
+      <div class="dialog-actions wg-actions">
+        <button id="portal-qr-save" type="button" class="button outlined" disabled>保存图片</button>
+        <button id="portal-qr-download" type="button" class="button outlined" hidden disabled>下载 .conf</button>
+        <button id="portal-qr-copy" type="button" class="button primary" disabled>复制配置</button>
+        <button class="button" type="button" data-close>关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="portal-toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

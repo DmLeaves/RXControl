@@ -11,17 +11,23 @@ const batchRenameSummary = byId("batch-rename-summary");
 const batchRenamePreview = byId("batch-rename-preview");
 const batchRenameRefresh = byId("batch-rename-refresh");
 const batchRenameApply = byId("batch-rename-apply");
+const batchTagsDialog = byId("batch-tags-dialog");
+const batchTagsForm = byId("batch-tags-form");
 const nodeDialog = byId("node-dialog");
 const subscriptionDialog = byId("subscription-dialog");
+const subAdminDialog = byId("sub-admin-dialog");
+const subAdminForm = byId("sub-admin-form");
 const confirmation = byId("confirm-dialog");
 const backupDialog = byId("backup-dialog");
 const backupForm = byId("backup-form");
 const subscriptionForm = byId("subscription-form");
 const deploymentForm = byId("deployment-form");
 const randomDeploymentSNI = byId("random-deployment-sni");
+const randomDeploymentExitSNI = byId("random-deployment-exit-sni");
 const state = {
   nodes: [],
   subscriptions: [],
+  subAdmins: [],
   selected: new Set(),
   health: "",
   page: 1,
@@ -230,6 +236,7 @@ function showLogin(message = "", enrollmentRequired = false, locked = false) {
   state.generation += 1;
   state.nodes = [];
   state.subscriptions = [];
+  state.subAdmins = [];
   state.selected.clear();
   state.filtered = [];
   state.pageNodes = [];
@@ -267,6 +274,7 @@ function showLogin(message = "", enrollmentRequired = false, locked = false) {
   byId("enrollment-key-form").hidden = !enrollmentRequired || locked;
   byId("login-locked").hidden = !locked;
   byId("login-title").textContent = locked ? "登录已锁定" : enrollmentRequired ? "绑定认证器" : "登录管理后台";
+  byId("subadmin-lock-alert").hidden = true;
   feedback(byId("login-error"), message);
   feedback(byId("toast"));
   byId(locked ? "check-login-state" : enrollmentRequired ? "enrollment-key" : "login-code").focus();
@@ -274,13 +282,14 @@ function showLogin(message = "", enrollmentRequired = false, locked = false) {
 
 function currentPage() {
   const page = location.hash.slice(1);
-  return ["subscriptions", "node-settings"].includes(page) ? page : "nodes";
+  return ["subscriptions", "sub-admins", "node-settings"].includes(page) ? page : "nodes";
 }
 
 function renderPage() {
   const page = currentPage();
   byId("nodes-view").hidden = page !== "nodes";
   byId("subscriptions-view").hidden = page !== "subscriptions";
+  byId("sub-admins-view").hidden = page !== "sub-admins";
   byId("node-settings-view").hidden = page !== "node-settings";
   for (const link of document.querySelectorAll("[data-page]")) {
     if (link.dataset.page === page) link.setAttribute("aria-current", "page");
@@ -371,47 +380,141 @@ function clearDeploymentResult() {
   byId("deployment-command").value = "";
   byId("deployment-expiry").textContent = "";
   byId("deployment-result").hidden = true;
+  byId("deployment-relay-command").value = "";
+  byId("deployment-exit-command").value = "";
+  byId("deployment-chain-expiry").textContent = "";
+  byId("deployment-chain-result").hidden = true;
   feedback(byId("deployment-error"));
 }
 
+function syncProtocolSNIAndCert(protocolSelect, sniInput, randomBtn, certFieldset, enabled = true) {
+  const isReality = protocolSelect.value === "vless";
+  randomBtn.hidden = !isReality;
+  if (!isReality && sniInput.value === sniInput.dataset.suggestion) sniInput.value = "";
+  if (!isReality || sniInput.value !== sniInput.dataset.suggestion) delete sniInput.dataset.suggestion;
+  sniInput.placeholder = deploymentSNIDefaults[protocolSelect.value];
+  const needsCert = enabled && ["anytls", "tuic"].includes(protocolSelect.value);
+  certFieldset.hidden = !["anytls", "tuic"].includes(protocolSelect.value);
+  certFieldset.disabled = !needsCert;
+}
+
 function renderDeploymentFields() {
-  byId("deployment-controls").disabled = deploymentBusy || !nodeSettings?.registrationURL;
-  const { protocol, sni } = deploymentForm.elements;
-  const isReality = protocol.value === "vless";
-  randomDeploymentSNI.hidden = !isReality;
-  if (!isReality && sni.value === sni.dataset.suggestion) sni.value = "";
-  if (!isReality || sni.value !== sni.dataset.suggestion) delete sni.dataset.suggestion;
-  sni.placeholder = deploymentSNIDefaults[protocol.value];
-  const certificates = byId("deployment-certificates");
-  certificates.hidden = certificates.disabled = !["anytls", "tuic"].includes(protocol.value);
+  const formDisabled = deploymentBusy || !nodeSettings?.registrationURL;
+  byId("deployment-controls").disabled = formDisabled;
+  const { chained, protocol, sni, exitProtocol, exitSni } = deploymentForm.elements;
+  const isChained = !!chained?.checked;
+  byId("deployment-relay-header").hidden = !isChained;
+  byId("deployment-more-summary").textContent = isChained ? "中间节点更多选项" : "更多选项";
+  byId("deployment-submit").textContent = isChained ? "生成链式部署命令" : "生成命令";
+  const exitSection = byId("deployment-exit-section");
+  exitSection.hidden = !isChained;
+  exitSection.disabled = formDisabled || !isChained;
+  syncProtocolSNIAndCert(protocol, sni, randomDeploymentSNI, byId("deployment-certificates"), !formDisabled);
+  syncProtocolSNIAndCert(exitProtocol, exitSni, randomDeploymentExitSNI, byId("deployment-exit-certificates"), !formDisabled && isChained);
 }
 
 function bashArgument(value) {
   return "'" + value.replaceAll("'", "'\"'\"'") + "'";
 }
 
-function deploymentCommand(data) {
+function validatedRegistrationEndpoint() {
   const endpoint = new URL(nodeSettings.registrationURL, location.href);
   const localHTTP = endpoint.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
   if ((!localHTTP && endpoint.protocol !== "https:") || endpoint.pathname !== "/api/nodes/register" ||
       endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
     throw new Error("登记地址须使用 HTTPS，本机可使用 HTTP。");
   }
-  const value = key => (data.get(key) || "").trim();
-  const port = key => value(key) ? String(Number(value(key))) : "";
-  const cert = value("cert");
-  const key = value("key");
-  if (!!cert !== !!key) throw new Error("请同时填写证书链和私钥路径，或两项均留空。");
-  const tags = readTags(value("tags"));
-  if (tags.length > 20 || tags.some(tag => [...tag].length > 48)) throw new Error("最多填写 20 个标签，每个标签最多 48 个字符。");
+  return endpoint.href;
+}
+
+function buildInstallCommand(endpointHref, opts) {
+  if (!!opts.cert !== !!opts.key) {
+    throw new Error(`${opts.labelPrefix || ""}请同时填写证书链和私钥路径，或两项均留空。`);
+  }
+  if (opts.tags.length > 20 || opts.tags.some(tag => [...tag].length > 48)) {
+    throw new Error(`${opts.labelPrefix || ""}最多填写 20 个标签，每个标签最多 48 个字符。`);
+  }
   const args = [
-    ["control", endpoint.href], ["protocol", value("protocol")], ["start", value("start")],
-    ["sni", value("sni")], ["host", value("host")], ["port", port("port")],
-    ["public-port", port("publicPort")], ["cert", cert], ["key", key],
-    ["name", value("name")], ["node-id", value("nodeId")], ...tags.map(tag => ["tag", tag]),
+    ["control", endpointHref], ["protocol", opts.protocol], ["start", opts.start],
+    ["sni", opts.sni], ["host", opts.host], ["port", opts.port],
+    ["public-port", opts.publicPort], ["cert", opts.cert], ["key", opts.key],
+    ["name", opts.name], ["node-id", opts.nodeId],
+    ["chain-id", opts.chainId || ""], ["chain-role", opts.chainRole || ""],
+    ...opts.tags.map(tag => ["tag", tag]),
   ];
   const command = `bash <(curl -fsSL ${installerURL})`;
   return [command, ...args.filter(([, arg]) => arg).map(([flag, arg]) => `--${flag} ${bashArgument(arg)}`)].join(" \\\n  ");
+}
+
+function generateChainID() {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return "ch_" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function deploymentCommand(data) {
+  const endpointHref = validatedRegistrationEndpoint();
+  const value = key => (data.get(key) || "").trim();
+  const port = key => value(key) ? String(Number(value(key))) : "";
+  return buildInstallCommand(endpointHref, {
+    protocol: value("protocol"),
+    start: value("start"),
+    sni: value("sni"),
+    host: value("host"),
+    port: port("port"),
+    publicPort: port("publicPort"),
+    cert: value("cert"),
+    key: value("key"),
+    name: value("name"),
+    nodeId: value("nodeId"),
+    tags: readTags(value("tags")),
+  });
+}
+
+function chainDeploymentCommands(data, chainId) {
+  const endpointHref = validatedRegistrationEndpoint();
+  const value = key => (data.get(key) || "").trim();
+  const port = key => value(key) ? String(Number(value(key))) : "";
+  const relayNodeId = value("nodeId");
+  const exitNodeId = value("exitNodeId");
+  if (relayNodeId && exitNodeId && relayNodeId === exitNodeId) {
+    throw new Error("中间节点与落地节点的登记编号不能相同。");
+  }
+  const primaryTags = readTags(value("tags"));
+  const exitCustomTags = value("exitTags") ? readTags(value("exitTags")) : primaryTags;
+  const relayCommand = buildInstallCommand(endpointHref, {
+    labelPrefix: "中间节点：",
+    protocol: value("protocol"),
+    start: value("start"),
+    sni: value("sni"),
+    host: value("host"),
+    port: port("port"),
+    publicPort: port("publicPort"),
+    cert: value("cert"),
+    key: value("key"),
+    name: value("name"),
+    nodeId: relayNodeId,
+    tags: primaryTags,
+    chainId,
+    chainRole: "relay",
+  });
+  const exitCommand = buildInstallCommand(endpointHref, {
+    labelPrefix: "落地节点：",
+    protocol: value("exitProtocol") || "hysteria2",
+    start: value("exitStart") || value("start"),
+    sni: value("exitSni"),
+    host: value("exitHost"),
+    port: port("exitPort"),
+    publicPort: port("exitPublicPort"),
+    cert: value("exitCert"),
+    key: value("exitKey"),
+    name: value("exitName"),
+    nodeId: exitNodeId,
+    tags: exitCustomTags,
+    chainId,
+    chainRole: "exit",
+  });
+  return { relayCommand, exitCommand };
 }
 
 async function showWorkspace() {
@@ -434,11 +537,16 @@ async function reload() {
   workspace.setAttribute("aria-busy", "true");
   if (!state.loaded) byId("last-updated").textContent = "正在加载…";
   try {
-    const [nodes, subscriptions] = await Promise.all([request("/nodes"), request("/subscriptions")]);
+    const [nodes, subscriptions, subAdmins] = await Promise.all([
+      request("/nodes"),
+      request("/subscriptions"),
+      request("/sub-admins"),
+    ]);
     if (generation !== state.generation) return;
-    if (!Array.isArray(nodes) || !Array.isArray(subscriptions)) throw new Error("后台返回的数据不完整。");
+    if (!Array.isArray(nodes) || !Array.isArray(subscriptions) || !Array.isArray(subAdmins)) throw new Error("后台返回的数据不完整。");
     state.nodes = nodes;
     state.subscriptions = subscriptions;
+    state.subAdmins = subAdmins;
     state.loaded = true;
     const existing = new Set(state.nodes.map(node => node.id));
     for (const id of state.selected) {
@@ -542,6 +650,14 @@ function allTags() {
   return [...new Set(state.nodes.flatMap(tagsOf))].sort((left, right) => left.localeCompare(right, "zh-CN"));
 }
 
+function subTagsOf(node) {
+  return node.subTags || [];
+}
+
+function allSubTags() {
+  return [...new Set(state.nodes.flatMap(subTagsOf))].sort((left, right) => left.localeCompare(right, "zh-CN"));
+}
+
 function readTags(value) {
   return [...new Set(value.split(/[,，\n]/u).map(tag => tag.trim()).filter(Boolean))];
 }
@@ -551,7 +667,7 @@ function displayServer(node) {
   return `${server}:${node.port}`;
 }
 
-const nodeFilters = ["node-search", "tag-filter", "scheme-filter", "clash-filter", "node-sort"];
+const nodeFilters = ["node-search", "tag-filter", "subtag-filter", "scheme-filter", "clash-filter", "node-sort"];
 const naturalOrder = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 
 function resetFilters() {
@@ -561,29 +677,72 @@ function resetFilters() {
 }
 
 function nodeTerms(node) {
-  return [node.name, displayServer(node), node.scheme, schemes[node.scheme], ...tagsOf(node),
-    node.network?.asnName, node.network?.companyName].join(" ").toLowerCase();
+  const chainWords = node.chain
+    ? ["链式代理", "链式", node.chain.role === "relay" ? "中间节点 链式入口" : "落地节点 链式落地",
+       node.chain.chainId, node.chain.peerName, node.chain.peerServer]
+    : [];
+  return [node.name, displayServer(node), node.scheme, schemes[node.scheme], ...tagsOf(node), ...subTagsOf(node),
+    node.exitIp, node.network?.asnName, node.network?.companyName, ...chainWords].join(" ").toLowerCase();
 }
 
 function queryWords(input) {
   return input.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
 }
 
+function groupChainedNodes(list) {
+  const byChain = new Map();
+  for (const node of list) {
+    if (!node.chain?.chainId) continue;
+    let entry = byChain.get(node.chain.chainId);
+    if (!entry) {
+      entry = { relay: null, exit: null };
+      byChain.set(node.chain.chainId, entry);
+    }
+    if (node.chain.role === "relay") entry.relay = node;
+    else if (node.chain.role === "exit") entry.exit = node;
+  }
+  if (!byChain.size) return list;
+  const emitted = new Set();
+  const ordered = [];
+  for (const node of list) {
+    if (emitted.has(node.id)) continue;
+    const cid = node.chain?.chainId;
+    if (cid) {
+      const pair = byChain.get(cid);
+      if (pair?.relay && pair?.exit) {
+        emitted.add(pair.relay.id);
+        emitted.add(pair.exit.id);
+        ordered.push(pair.relay, pair.exit);
+        continue;
+      }
+    }
+    emitted.add(node.id);
+    ordered.push(node);
+  }
+  return ordered;
+}
+
 function filteredNodes() {
   const words = queryWords(byId("node-search"));
   const tag = byId("tag-filter").value;
+  const subTag = byId("subtag-filter").value;
   const scheme = byId("scheme-filter").value;
   const clash = byId("clash-filter").value;
   const sort = byId("node-sort").value;
   const filtered = state.nodes.filter(node => {
     if (state.health && (node.health?.status || "pending") !== state.health) return false;
     if (tag && !tagsOf(node).includes(tag)) return false;
-    if (scheme && node.scheme !== scheme) return false;
+    const nodeSub = subTagsOf(node);
+    if (subTag === "__none__" && nodeSub.length > 0) return false;
+    if (subTag && subTag !== "__none__" && !nodeSub.includes(subTag)) return false;
+    if (scheme === "__chain__" && !node.chain) return false;
+    if (scheme && scheme !== "__chain__" && node.scheme !== scheme) return false;
     if (clash && !!node.clash !== (clash === "yes")) return false;
     if (!words.length) return true;
     const terms = nodeTerms(node);
     return words.every(word => terms.includes(word));
   });
+  if (!sort) return groupChainedNodes(filtered);
   if (sort === "name") filtered.sort((a, b) => naturalOrder.compare(a.name, b.name));
   if (["fast", "slow", "longest"].includes(sort)) {
     const rank = node => {
@@ -610,6 +769,10 @@ function renderSelection() {
   byId("clear-selection").hidden = !state.selected.size;
   byId("create-selected").disabled = !state.selected.size;
   byId("batch-rename-button").disabled = !state.selected.size;
+  byId("batch-tags-button").disabled = !state.selected.size;
+  byId("batch-delete-button").disabled = !state.selected.size;
+  const selectedRelayCount = state.nodes.filter(node => state.selected.has(node.id) && node.isRelay).length;
+  byId("batch-rotate-button").disabled = !selectedRelayCount;
   renderTestTags();
   const selectAll = byId("select-all");
   selectAll.disabled = !visible.length;
@@ -682,6 +845,43 @@ function nodeHealthCell(health) {
   return cell;
 }
 
+function nodeChainTopology(node, byID) {
+  const ch = node.chain;
+  if (!ch) return null;
+  if (!ch.paired) {
+    const waitingFor = ch.role === "relay" ? "落地节点" : "中间节点";
+    return element("div", "chain-topology unpaired", `⏳ 链式代理待配对 · 等待${waitingFor}执行部署命令`);
+  }
+  const box = element("div", "chain-topology");
+  const peer = ch.peerId ? byID.get(ch.peerId) : null;
+  const peerHealth = peer?.health?.status;
+  const dot = element("span", `chain-peer-dot${peerHealth === "online" ? " online" : peerHealth === "offline" ? " offline" : ""}`);
+  dot.title = peerHealth === "online" ? "对端在线" : peerHealth === "offline" ? "对端离线" : "对端状态待检查";
+  const peerServer = ch.peerServer && ch.peerPort
+    ? ` (${ch.peerServer.includes(":") && !ch.peerServer.startsWith("[") ? `[${ch.peerServer}]` : ch.peerServer}:${ch.peerPort})`
+    : "";
+  if (ch.role === "relay") {
+    box.append(
+      element("span", "", "客户端"),
+      element("span", "chain-route-arrow", "➔"),
+      element("span", "", "当前入口"),
+      element("span", "chain-route-arrow", "➔"),
+      dot,
+      element("span", "chain-route-peer", `落地：${ch.peerName || `#${ch.peerId}`}`),
+      element("span", "muted", peerServer),
+    );
+  } else {
+    box.append(
+      dot,
+      element("span", "chain-route-peer", `入口：${ch.peerName || `#${ch.peerId}`}`),
+      element("span", "muted", peerServer),
+      element("span", "chain-route-arrow", "➔"),
+      element("span", "", "当前落地出口"),
+    );
+  }
+  return box;
+}
+
 function renderNodeTable() {
   state.filtered = filteredNodes();
   const size = Number(byId("node-page-size").value);
@@ -700,9 +900,21 @@ function renderNodeTable() {
   for (const metric of document.querySelectorAll("[data-health]")) {
     metric.setAttribute("aria-pressed", String(metric.dataset.health === state.health));
   }
+  const nodesByID = new Map(state.nodes.map(n => [n.id, n]));
   const rows = document.createDocumentFragment();
-  for (const node of nodes) {
+  for (let idx = 0; idx < nodes.length; idx++) {
+    const node = nodes[idx];
     const row = element("tr");
+    if (node.chain) {
+      row.classList.add("chain-row", node.chain.role === "relay" ? "chain-row-relay" : "chain-row-exit");
+      const prev = nodes[idx - 1];
+      const next = nodes[idx + 1];
+      if (node.chain.role === "relay" && next?.chain?.chainId === node.chain.chainId && next.chain.role === "exit") {
+        row.classList.add("chain-pair-top");
+      } else if (node.chain.role === "exit" && prev?.chain?.chainId === node.chain.chainId && prev.chain.role === "relay") {
+        row.classList.add("chain-pair-bottom");
+      }
+    }
     const selectCell = element("td", "check-cell");
     const checkbox = element("input");
     checkbox.type = "checkbox";
@@ -717,12 +929,30 @@ function renderNodeTable() {
     const identity = element("td", "node-identity");
     const title = element("div", "node-heading");
     title.append(element("strong", "node-name", node.name), pill(schemes[node.scheme] || node.scheme, "protocol"));
+    if (node.chain) {
+      title.append(pill(
+        node.chain.role === "relay" ? "⛓ 链式 · 中间节点" : "⛓ 链式 · 落地节点",
+        node.chain.role === "relay" ? "chain-relay-pill" : "chain-exit-pill",
+      ));
+    }
     identity.append(title, element("span", "endpoint", displayServer(node)));
+    const topology = nodeChainTopology(node, nodesByID);
+    if (topology) identity.append(topology);
+    if (node.exitIp) {
+      identity.append(element("span", "exit-ip-meta", `出口 IP: ${node.exitIp}`));
+    }
+    if (node.duplicateIpWith?.length) {
+      row.classList.add("dup-ip-row");
+      identity.append(element("span", "dup-ip-badge", `⚠ 撞 IP：当前 IP 与 ${node.duplicateIpWith.join("、")} 一致`));
+    }
     const tags = element("td", "node-tags");
     const networkDetails = nodeNetworkDetails(node);
-    if (tagsOf(node).length) {
+    const primaryTags = tagsOf(node);
+    const secondaryTags = subTagsOf(node);
+    if (primaryTags.length || secondaryTags.length) {
       const list = element("div", "tag-list");
-      for (const tag of tagsOf(node)) list.append(pill(tag, tag === "待测试" ? "unavailable" : ""));
+      for (const tag of primaryTags) list.append(pill(tag, tag === "待测试" ? "unavailable" : ""));
+      for (const st of secondaryTags) list.append(pill(st, "sub-tag"));
       tags.append(list);
     } else if (!networkDetails) {
       tags.append(element("span", "muted", "—"));
@@ -734,6 +964,29 @@ function renderNodeTable() {
     const actionsList = element("div", "row-actions");
     actionsList.append(
       button("复制", "compact", () => copy(node.uri, "节点链接已复制")),
+      button("二维码", "compact", () => openNodeQR(node)),
+    );
+    if (node.upstream) {
+      actionsList.append(button("原始链接", "compact", () => copy(node.upstream, "原始代理链接已复制")));
+    }
+    if (node.isRelay) {
+      const rotateBtn = button("轮转", "compact outlined", async () => {
+        rotateBtn.disabled = true;
+        rotateBtn.textContent = "轮转中…";
+        try {
+          await request(`/nodes/${node.id}/rotate`, "POST", {});
+          notify(`${node.name} IP 轮转成功`);
+          await reload();
+        } catch (err) {
+          notify(`${node.name} 轮转失败：${err.message}`);
+        } finally {
+          rotateBtn.disabled = false;
+          rotateBtn.textContent = "轮转";
+        }
+      });
+      actionsList.append(rotateBtn);
+    }
+    actionsList.append(
       button("编辑", "compact", () => openNodeEditor(node)),
       button("删除", "compact danger-text", () => openConfirmation("删除节点", `删除「${node.name}」后，相关订阅会移除该节点。`, "删除", async () => {
         await request(`/nodes/${node.id}`, "DELETE");
@@ -745,6 +998,18 @@ function renderNodeTable() {
     rows.append(row);
   }
   byId("node-rows").replaceChildren(rows);
+  const dupCount = state.nodes.filter(n => n.duplicateIpWith?.length).length;
+  const dupAlert = byId("dup-ip-alert");
+  if (dupCount) {
+    dupAlert.textContent = `⚠ 检测到 ${dupCount} 个节点存在撞 IP，请检查下方高亮节点或点击「轮转」更换 IP。`;
+    dupAlert.hidden = false;
+  } else {
+    dupAlert.hidden = true;
+  }
+  const checkIPsBtn = byId("check-exit-ips-button");
+  if (checkIPsBtn && !checkIPsBtn.dataset.busy) {
+    checkIPsBtn.disabled = !state.nodes.some(n => n.isRelay);
+  }
   byId("node-table-wrap").hidden = !nodes.length;
   byId("node-empty").hidden = !!nodes.length || !state.loaded;
   byId("node-empty-title").textContent = state.nodes.length ? "没有符合条件的节点" : "还没有节点";
@@ -783,36 +1048,114 @@ function renderSubscriptionList() {
     if (!words.every(word => terms.includes(word))) continue;
     const card = element("article", "panel subscription-card");
     const heading = element("div", "subscription-heading");
-    heading.append(element("h2", "", subscription.name), pill({ all: "全部节点", selected: "指定节点", tags: "按标签", relay: "临时中转" }[subscription.mode], "protocol"));
     const isRelay = subscription.mode === "relay";
+    const titleEl = element("h2", "editable-title", subscription.name);
+    titleEl.title = "点击直接修改名称";
+    titleEl.tabIndex = 0;
+    const startInlineRename = () => {
+      if (heading.querySelector(".inline-title-input")) return;
+      const input = element("input", "inline-title-input");
+      input.type = "text";
+      input.maxLength = isRelay ? 80 : 120;
+      input.value = subscription.name;
+      titleEl.replaceWith(input);
+      input.focus();
+      input.select();
+      let finished = false;
+      const cancel = () => {
+        if (finished) return;
+        finished = true;
+        input.replaceWith(titleEl);
+      };
+      const commit = async () => {
+        if (finished) return;
+        const nextName = input.value.trim();
+        if (!nextName || nextName === subscription.name) {
+          cancel();
+          return;
+        }
+        finished = true;
+        input.disabled = true;
+        try {
+          if (isRelay) {
+            await request(`/relays/${subscription.id}`, "PUT", { name: nextName });
+          } else {
+            await request(`/subscriptions/${subscription.id}`, "PUT", {
+              name: nextName,
+              mode: subscription.mode,
+              nodeIds: subscription.nodeIds || [],
+              tags: subscription.tags || [],
+            });
+          }
+          notify("名称已更新");
+          await reload();
+        } catch (err) {
+          notify(`修改失败：${err.message}`);
+          input.replaceWith(titleEl);
+        }
+      };
+      input.addEventListener("keydown", e => {
+        if (e.key === "Enter") { e.preventDefault(); commit(); }
+        else if (e.key === "Escape") { e.preventDefault(); cancel(); }
+      });
+      input.addEventListener("blur", commit);
+    };
+    titleEl.addEventListener("click", startInlineRename);
+    titleEl.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); startInlineRename(); }
+    });
+    heading.append(titleEl, pill({ all: "全部节点", selected: "指定节点", tags: "按标签", relay: "中转订阅" }[subscription.mode], "protocol"));
+    const relayFormats = new Set(subscription.relayFormats || ["shadowrocket", "clash", "v2rayn", "wireguard"]);
+    const hasStandardFeed = !isRelay || relayFormats.has("shadowrocket") || relayFormats.has("clash") || relayFormats.has("v2rayn");
+    const hasWG = isRelay && relayFormats.has("wireguard");
+    const relayExpiryText = subscription.relayExpires < 0
+      ? "无限期"
+      : `${new Date(subscription.relayExpires * 1000).toLocaleString("zh-CN", { hour12: false })} 到期`;
+    const relayKinds = [];
+    if (isRelay && hasStandardFeed) relayKinds.push("Hysteria2");
+    if (hasWG) relayKinds.push("WireGuard");
     const detail = element("p", "muted", isRelay
-      ? `${subscription.relayCount} 条 Hysteria2 线路 · 仅 TCP · ${new Date(subscription.relayExpires * 1000).toLocaleString("zh-CN", { hour12: false })} 到期`
+      ? `${subscription.relayCount} 条中转线路 · ${relayKinds.join(" + ") || "Hysteria2"} · 仅 TCP · ${relayExpiryText}`
       : nodeSummary(matchingNodes(subscription.mode, subscription.nodeIds || [], subscription.tags || [])));
     card.append(heading, detail);
-    if (subscription.mode === "tags") {
+    if ((subscription.mode === "tags" || isRelay) && (subscription.tags || []).length) {
       const labels = element("div", "tag-list");
       for (const tag of subscription.tags || []) labels.append(pill(tag));
       card.append(labels);
     }
     const actions = element("div", "subscription-actions");
-    for (const [client, url] of [
-      ["小火箭", subscription.shadowrocketURL],
-      ["Clash", subscription.clashURL],
-      ["v2rayN", subscription.v2raynURL],
+    for (const [key, client, url] of [
+      ["shadowrocket", "小火箭", subscription.shadowrocketURL],
+      ["clash", "Clash", subscription.clashURL],
+      ["v2rayn", "v2rayN", subscription.v2raynURL],
     ]) {
+      if (isRelay && !relayFormats.has(key)) continue;
       const copyButton = button(`复制 ${client} 链接`, "outlined", () => copySubscriptionURL(url, client));
       copyButton.disabled = !url;
       actions.append(copyButton);
     }
-    if (isRelay) actions.append(button("WireGuard 扫码", "primary", () => openWireGuard(subscription)));
+    if (hasWG) {
+      actions.append(button(`WireGuard 扫码 (${subscription.relayCount})`, "primary", () => openWireGuard(subscription)));
+    }
     const management = element("div", "subscription-management");
+    if (isRelay) {
+      management.append(
+        button("编辑", "compact", () => openRelayEditor(subscription)),
+        button("追加线路", "compact", () => openRelay(subscription)),
+      );
+    } else {
+      management.append(button("编辑", "compact", () => openSubscription(subscription)));
+    }
+    if (hasStandardFeed) {
+      management.append(
+        button("重置链接", "compact", () => openConfirmation("重置订阅链接", `重置「${subscription.name}」后，所有旧订阅地址都会失效。`, "重置链接", async () => {
+          Object.assign(subscription, await request(`/subscriptions/${subscription.id}/rotate`, "POST", {}));
+          renderSubscriptionList();
+          return "订阅链接已重置";
+        })),
+      );
+    }
     management.append(
-      isRelay ? button("追加线路", "compact", () => openRelay(subscription)) : button("编辑", "compact", () => openSubscription(subscription)),
-      button("重置链接", "compact", () => openConfirmation("重置订阅链接", `重置「${subscription.name}」后，所有旧订阅地址都会失效。`, "重置链接", async () => {
-        Object.assign(subscription, await request(`/subscriptions/${subscription.id}/rotate`, "POST", {}));
-        renderSubscriptionList();
-        return "订阅链接已重置";
-      })),
       button("删除", "compact danger-text", () => openConfirmation("删除订阅", isRelay ? "删除后将立即断开这份订阅的所有中转线路。" : `删除「${subscription.name}」后，所有订阅地址都会失效。`, "删除", async () => {
         await request(`/subscriptions/${subscription.id}`, "DELETE");
         state.subscriptions = state.subscriptions.filter(item => item.id !== subscription.id);
@@ -837,24 +1180,136 @@ function render() {
   const tags = allTags();
   const tagFilter = byId("tag-filter");
   const previousFilter = tagFilter.value;
-  tagFilter.replaceChildren(new Option(`全部标签 (${tags.length})`, ""), ...tags.map(tag => new Option(tag, tag)));
+  tagFilter.replaceChildren(new Option(`全部一级标签 (${tags.length})`, ""), ...tags.map(tag => new Option(tag, tag)));
   if (tags.includes(previousFilter)) tagFilter.value = previousFilter;
+  const subTags = allSubTags();
+  const subTagFilter = byId("subtag-filter");
+  const prevSubFilter = subTagFilter.value;
+  subTagFilter.replaceChildren(
+    new Option(`全部二级标签 (${subTags.length})`, ""),
+    new Option("未打二级标签", "__none__"),
+    ...subTags.map(st => new Option(st, st)),
+  );
+  if (prevSubFilter === "__none__" || subTags.includes(prevSubFilter)) subTagFilter.value = prevSubFilter;
   const protocols = [...new Set(state.nodes.map(node => node.scheme))].sort();
+  const hasChains = state.nodes.some(node => node.chain);
   const schemeFilter = byId("scheme-filter");
   const previousScheme = schemeFilter.value;
-  schemeFilter.replaceChildren(new Option("全部协议", ""), ...protocols.map(key => new Option(schemes[key] || key, key)));
-  if (protocols.includes(previousScheme)) schemeFilter.value = previousScheme;
+  const schemeOptions = [new Option("全部协议", "")];
+  if (hasChains) schemeOptions.push(new Option("⛓ 链式代理", "__chain__"));
+  schemeOptions.push(...protocols.map(key => new Option(schemes[key] || key, key)));
+  schemeFilter.replaceChildren(...schemeOptions);
+  if (protocols.includes(previousScheme) || (hasChains && previousScheme === "__chain__")) schemeFilter.value = previousScheme;
   const clashCount = state.nodes.filter(node => node.clash).length;
   byId("clash-filter").options[1].textContent = `可导入 (${clashCount})`;
   byId("clash-filter").options[2].textContent = `会跳过 (${state.nodes.length - clashCount})`;
   byId("node-count").textContent = state.nodes.length;
   byId("nav-node-count").textContent = state.nodes.length;
   byId("nav-sub-count").textContent = state.subscriptions.length;
+  byId("nav-subadmin-count").textContent = state.subAdmins.length;
   for (const status of ["online", "offline", "unsupported", "pending"]) {
     byId(status + "-count").textContent = state.nodes.filter(node => (node.health?.status || "pending") === status).length;
   }
   renderNodeTable();
   renderSubscriptionList();
+  renderSubAdminList();
+}
+
+let editedSubAdmin;
+
+function renderSubAdminList() {
+  const lockedItems = state.subAdmins.filter(item => item.locked);
+  const alertBox = byId("subadmin-lock-alert");
+  if (lockedItems.length) {
+    const names = lockedItems.map(item => {
+      const until = item.lockedUntil ? new Date(item.lockedUntil * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "";
+      const ip = item.lastFailedIP ? `，来源 ${item.lastFailedIP}` : "";
+      return `「${item.name}」（至 ${until}${ip}）`;
+    }).join("、");
+    byId("subadmin-lock-message").textContent = `安全提醒：${lockedItems.length} 个子管理页因连续输错 5 次密码已被锁定：${names}`;
+    alertBox.hidden = false;
+  } else {
+    alertBox.hidden = true;
+  }
+  const navCount = byId("nav-subadmin-count");
+  navCount.textContent = lockedItems.length ? `${state.subAdmins.length} · 锁${lockedItems.length}` : String(state.subAdmins.length);
+
+  const entries = document.createDocumentFragment();
+  for (const item of state.subAdmins) {
+    const card = element("article", "panel subscription-card");
+    const heading = element("div", "subscription-heading");
+    heading.append(element("h2", "", item.name), pill("密码访问", "protocol"));
+    if (item.locked) heading.append(pill("已锁定", "offline"));
+    const fullURL = new URL(item.url, location.href).href;
+    const lockNote = item.locked
+      ? ` · 已锁定至 ${new Date(item.lockedUntil * 1000).toLocaleString("zh-CN", { hour12: false })}${item.lastFailedIP ? `（来源 ${item.lastFailedIP}）` : ""}`
+      : (item.failedAttempts ? ` · 最近连续输错 ${item.failedAttempts}/5 次` : "");
+    const detail = element("p", "muted", `当前匹配 ${item.nodeCount} 个节点 · 仅开放复制、二维码、IP 轮转${lockNote}`);
+    const tagList = element("div", "tag-list");
+    for (const tag of item.tags || []) tagList.append(pill(tag));
+    const actions = element("div", "subscription-actions");
+    actions.append(
+      button("复制访问链接", "outlined", () => copy(fullURL, "子管理页链接已复制")),
+      button("打开页面", "primary", () => window.open(fullURL, "_blank", "noopener")),
+    );
+    if (item.locked) {
+      actions.append(button("立即解锁", "outlined", async () => {
+        try {
+          Object.assign(item, await request(`/sub-admins/${item.id}/unlock`, "POST", {}));
+          renderSubAdminList();
+          notify(`已解锁「${item.name}」`);
+        } catch (err) {
+          notify(`解锁失败：${err.message}`);
+        }
+      }));
+    }
+    const management = element("div", "subscription-management");
+    management.append(
+      button("编辑", "compact", () => openSubAdmin(item)),
+      button("重置链接", "compact", () => openConfirmation("重置子管理页链接", `重置「${item.name}」后，旧链接与已登录会话都会立即失效。`, "重置链接", async () => {
+        Object.assign(item, await request(`/sub-admins/${item.id}/rotate-slug`, "POST", {}));
+        renderSubAdminList();
+        return "子管理页链接已重置";
+      })),
+      button("删除", "compact danger-text", () => openConfirmation("删除子管理页", `删除「${item.name}」后，该访问入口将立即失效（不会删除节点本身）。`, "删除", async () => {
+        await request(`/sub-admins/${item.id}`, "DELETE");
+        state.subAdmins = state.subAdmins.filter(x => x.id !== item.id);
+        render();
+        return "子管理页已删除";
+      })),
+    );
+    card.append(heading, detail, tagList, actions, management);
+    entries.append(card);
+  }
+  byId("sub-admin-list").replaceChildren(entries);
+  byId("sub-admin-empty").hidden = !!state.subAdmins.length || !state.loaded;
+}
+
+function updateSubAdminPreview() {
+  const tags = new FormData(subAdminForm).getAll("tags");
+  const matched = matchingNodes("tags", [], tags);
+  byId("sub-admin-preview").textContent = tags.length ? `已选 ${tags.length} 个标签 · 匹配 ${matched.length} 个节点` : "请至少勾选一个标签。";
+}
+
+function openSubAdmin(item) {
+  editedSubAdmin = item?.id;
+  subAdminForm.reset();
+  subAdminForm.elements.name.value = item?.name || "";
+  const passInput = byId("sub-admin-password");
+  passInput.required = !editedSubAdmin;
+  passInput.placeholder = editedSubAdmin ? "留空则不修改原密码" : "设置 4–72 位访问密码";
+  byId("sub-admin-password-help").textContent = editedSubAdmin ? "填写新密码会立即让旧会话退出。" : "访问者输入此密码后，只能看到所选标签下的节点。";
+  byId("sub-admin-edit-title").textContent = editedSubAdmin ? "编辑子管理页" : "新建子管理页";
+  const selectedTags = new Set(item?.tags || []);
+  const picker = byId("sub-admin-tag-picker");
+  picker.replaceChildren();
+  const avail = allTags();
+  for (const tag of avail) addPickerOption(picker, "tags", tag, tag, selectedTags.has(tag));
+  if (!avail.length) picker.append(element("p", "muted", "当前节点池暂无标签。"));
+  feedback(subAdminForm.querySelector("[data-error]"));
+  updateSubAdminPreview();
+  subAdminDialog.showModal();
+  subAdminForm.elements.name.focus();
 }
 
 async function copy(value, message) {
@@ -1053,6 +1508,10 @@ function openNodeEditor(node) {
   editedNode = node.id;
   form.elements.name.value = node.name;
   form.elements.tags.value = tagsOf(node).join("，");
+  form.elements.subTags.value = subTagsOf(node).join("，");
+  const rotateField = byId("node-rotate-url-field");
+  rotateField.hidden = !node.isRelay;
+  form.elements.rotateUrl.value = node.rotateUrl || "";
   feedback(form.querySelector("[data-error]"));
   nodeDialog.showModal();
   form.elements.name.focus();
@@ -1119,7 +1578,14 @@ function openSubscription(subscription, selection = []) {
   const nodePicker = byId("node-picker");
   nodePicker.replaceChildren();
   for (const node of state.nodes) {
-    const label = addPickerOption(nodePicker, "nodeIds", node.id, node.name, ids.has(node.id), displayServer(node));
+    let pickerSub = displayServer(node);
+    if (node.chain) {
+      const roleText = node.chain.role === "relay"
+        ? (node.chain.paired ? `⛓ 链式入口 ➔ ${node.chain.peerName}` : "⛓ 链式入口 (待配对)")
+        : (node.chain.paired ? `⛓ 链式落地 ⇠ ${node.chain.peerName}` : "⛓ 链式落地 (待配对)");
+      pickerSub = `${roleText} · ${pickerSub}`;
+    }
+    const label = addPickerOption(nodePicker, "nodeIds", node.id, node.name, ids.has(node.id), pickerSub);
     label.dataset.terms = nodeTerms(node);
   }
   if (!state.nodes.length) nodePicker.append(element("p", "muted", "导入节点后即可选择。"));
@@ -1127,7 +1593,7 @@ function openSubscription(subscription, selection = []) {
   filterPicker();
   const tagPicker = byId("tag-picker");
   tagPicker.replaceChildren();
-  const availableTags = new Set([...allTags(), ...tags]);
+  const availableTags = new Set(allTags());
   for (const tag of availableTags) addPickerOption(tagPicker, "tags", tag, tag, tags.has(tag));
   if (!availableTags.size) tagPicker.append(element("p", "muted", "添加标签后即可选择。"));
   feedback(subscriptionForm.querySelector("[data-error]"));
@@ -1313,26 +1779,31 @@ byId("revoke-registration-token").addEventListener("click", () => {
 });
 byId("copy-registration-token").addEventListener("click", () => copy(byId("registration-token").value, "登记令牌已复制"));
 byId("copy-registration-url").addEventListener("click", () => copy(byId("registration-url").value, "登记地址已复制"));
-randomDeploymentSNI.addEventListener("click", () => {
-  const { sni } = deploymentForm.elements;
-  const current = sni.value.trim().toLowerCase();
+function fillRandomRealitySNI(input) {
+  const current = input.value.trim().toLowerCase();
   const choices = realitySNICandidates.filter(domain => domain !== current);
   const domain = choices[Math.floor(Math.random() * choices.length)];
-  sni.value = sni.dataset.suggestion = domain;
-  sni.dispatchEvent(new Event("input", { bubbles: true }));
-});
-deploymentForm.addEventListener("input", () => {
+  input.value = input.dataset.suggestion = domain;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+randomDeploymentSNI.addEventListener("click", () => fillRandomRealitySNI(deploymentForm.elements.sni));
+randomDeploymentExitSNI.addEventListener("click", () => fillRandomRealitySNI(deploymentForm.elements.exitSni));
+const onDeploymentFormMutated = () => {
   clearDeploymentResult();
   renderDeploymentFields();
-});
+};
+deploymentForm.addEventListener("input", onDeploymentFormMutated);
+deploymentForm.addEventListener("change", onDeploymentFormMutated);
 deploymentForm.addEventListener("submit", async event => {
   event.preventDefault();
   if (deploymentBusy || !nodeSettings) return;
   clearDeploymentResult();
   const generation = deploymentGeneration;
   const data = new FormData(deploymentForm);
+  const isChained = !!deploymentForm.elements.chained?.checked;
   try {
-    const command = deploymentCommand(data);
+    const chainId = isChained ? generateChainID() : "";
+    const built = isChained ? chainDeploymentCommands(data, chainId) : { singleCommand: deploymentCommand(data) };
     deploymentBusy = true;
     renderDeploymentFields();
     const { token, expiresAt } = await request("/node-settings/deployment-token", "POST", {});
@@ -1340,9 +1811,18 @@ deploymentForm.addEventListener("submit", async event => {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("生成的登记令牌无效。");
     const expires = new Date(expiresAt);
     if (Number.isNaN(expires.getTime())) throw new Error("无法读取登记令牌的有效期。");
-    byId("deployment-command").value = `RXCONTROL_TOKEN=${bashArgument(token)} ${command}`;
-    byId("deployment-expiry").textContent = `登记令牌有效至 ${expires.toLocaleString("zh-CN")}`;
-    byId("deployment-result").hidden = false;
+    const tokenPrefix = `RXCONTROL_TOKEN=${bashArgument(token)} `;
+    if (isChained) {
+      byId("deployment-relay-command").value = tokenPrefix + built.relayCommand;
+      byId("deployment-exit-command").value = tokenPrefix + built.exitCommand;
+      byId("deployment-chain-expiry").textContent =
+        `链编号 ${chainId} · 两条命令在对应服务器执行的先后顺序不限，各自登记后会自动配对并以链式代理呈现 · 登记令牌有效至 ${expires.toLocaleString("zh-CN")}`;
+      byId("deployment-chain-result").hidden = false;
+    } else {
+      byId("deployment-command").value = tokenPrefix + built.singleCommand;
+      byId("deployment-expiry").textContent = `登记令牌有效至 ${expires.toLocaleString("zh-CN")}`;
+      byId("deployment-result").hidden = false;
+    }
   } catch (error) {
     if (generation === deploymentGeneration) feedback(byId("deployment-error"), error.message);
   } finally {
@@ -1350,19 +1830,29 @@ deploymentForm.addEventListener("submit", async event => {
     renderDeploymentFields();
   }
 });
-byId("copy-deployment-command").addEventListener("click", () => copy(byId("deployment-command").value, "部署命令已复制"));
-byId("download-deployment-script").addEventListener("click", () => {
-  const command = byId("deployment-command").value;
+function downloadBashCommandScript(command, filename) {
   if (!command) return;
   const file = new Blob(["#!/usr/bin/env bash\n", command, "\n"], { type: "text/x-shellscript;charset=utf-8" });
   const url = URL.createObjectURL(file);
   const anchor = element("a");
   anchor.href = url;
-  anchor.download = `rx-ui-${deploymentForm.elements.protocol.value}.sh`;
+  anchor.download = filename;
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+byId("copy-deployment-command").addEventListener("click", () => copy(byId("deployment-command").value, "部署命令已复制"));
+byId("download-deployment-script").addEventListener("click", () => {
+  downloadBashCommandScript(byId("deployment-command").value, `rx-ui-${deploymentForm.elements.protocol.value}.sh`);
+});
+byId("copy-relay-command").addEventListener("click", () => copy(byId("deployment-relay-command").value, "中间节点部署命令已复制"));
+byId("download-relay-script").addEventListener("click", () => {
+  downloadBashCommandScript(byId("deployment-relay-command").value, `rx-ui-chain-relay-${deploymentForm.elements.protocol.value}.sh`);
+});
+byId("copy-exit-command").addEventListener("click", () => copy(byId("deployment-exit-command").value, "落地节点部署命令已复制"));
+byId("download-exit-script").addEventListener("click", () => {
+  downloadBashCommandScript(byId("deployment-exit-command").value, `rx-ui-chain-exit-${deploymentForm.elements.exitProtocol.value}.sh`);
 });
 byId("refresh-node-health").addEventListener("click", reload);
 byId("retry-load").addEventListener("click", reload);
@@ -1443,85 +1933,519 @@ byId("clear-selection").addEventListener("click", () => {
   renderSelection();
 });
 byId("create-selected").addEventListener("click", () => openSubscription(undefined, [...state.selected]));
+const nodeQRDialog = byId("node-qr-dialog");
+const nodeQRType = byId("node-qr-type");
+const nodeQRImg = byId("node-qr-img");
+const nodeQRLoading = byId("node-qr-loading");
+const nodeQRCaption = byId("node-qr-caption");
+const nodeQRMeta = byId("node-qr-meta");
+const nodeQRPrev = byId("node-qr-prev");
+const nodeQRNext = byId("node-qr-next");
+const nodeQRSave = byId("node-qr-save");
+const nodeQRDownload = byId("node-qr-download");
+const nodeQRCopy = byId("node-qr-copy");
+const nodeQRCopyRaw = byId("node-qr-copy-raw");
+let nodeQRList = [];
+let nodeQRIndex = 0;
+let nodeQRSeq = 0;
+let nodeQRPreferredType = "wireguard";
+let nodeQRCache = new Map();
+let nodeQRCurrent;
+
+function applyNodeQRData(node, data) {
+  nodeQRCurrent = data;
+  const avail = new Set(data.availableTypes || ["link"]);
+  const wgOpt = nodeQRType.querySelector('option[value="wireguard"]');
+  if (wgOpt) wgOpt.disabled = !avail.has("wireguard");
+  nodeQRType.value = data.type;
+  const isWG = data.type === "wireguard";
+  const expiryText = isWG && data.expires ? ` · ${formatWGExpiry(data.expires)}` : "";
+  nodeQRMeta.textContent = `${schemes[node.scheme] || node.scheme} · ${displayServer(node)}${expiryText}`;
+  nodeQRLoading.hidden = true;
+  nodeQRImg.src = data.qr;
+  nodeQRImg.hidden = false;
+  nodeQRDownload.hidden = !isWG;
+  nodeQRCopy.textContent = isWG ? "复制配置" : "复制链接";
+  nodeQRCopyRaw.hidden = !data.upstream;
+  nodeQRSave.disabled = nodeQRCopy.disabled = nodeQRDownload.disabled = false;
+  nodeQRCopyRaw.disabled = !data.upstream;
+}
+
+async function showNodeQRAt(index, explicitType = "") {
+  if (!nodeQRList.length) return;
+  nodeQRIndex = Math.min(nodeQRList.length - 1, Math.max(0, index));
+  const node = nodeQRList[nodeQRIndex];
+  const seq = ++nodeQRSeq;
+  nodeQRPrev.disabled = nodeQRIndex <= 0;
+  nodeQRNext.disabled = nodeQRIndex >= nodeQRList.length - 1;
+  nodeQRMeta.textContent = `${schemes[node.scheme] || node.scheme} · ${displayServer(node)}`;
+  nodeQRCaption.textContent = `${node.name} · ${nodeQRIndex + 1} / ${nodeQRList.length}`;
+  feedback(byId("node-qr-error"));
+
+  const queryType = explicitType || (nodeQRPreferredType === "link" ? "link" : "");
+  const cacheKey = `${node.id}:${queryType || "default"}`;
+  const cached = nodeQRCache.get(cacheKey);
+  if (cached) {
+    applyNodeQRData(node, cached);
+    return;
+  }
+  nodeQRCurrent = undefined;
+  nodeQRImg.hidden = true;
+  nodeQRLoading.hidden = false;
+  nodeQRSave.disabled = nodeQRCopy.disabled = nodeQRDownload.disabled = nodeQRCopyRaw.disabled = true;
+  try {
+    const suffix = queryType ? `?type=${encodeURIComponent(queryType)}` : "";
+    const data = await request(`/nodes/${node.id}/qrcode${suffix}`);
+    nodeQRCache.set(cacheKey, data);
+    nodeQRCache.set(`${node.id}:${data.type}`, data);
+    if (!nodeQRDialog.open || seq !== nodeQRSeq) return;
+    applyNodeQRData(node, data);
+  } catch (error) {
+    if (seq !== nodeQRSeq) return;
+    nodeQRLoading.hidden = true;
+    feedback(byId("node-qr-error"), error.message);
+  }
+}
+
+function openNodeQR(node) {
+  nodeQRList = state.filtered.length ? [...state.filtered] : [node];
+  const idx = nodeQRList.findIndex(item => item.id === node.id);
+  if (idx === -1) {
+    nodeQRList = [node];
+    nodeQRIndex = 0;
+  } else {
+    nodeQRIndex = idx;
+  }
+  nodeQRPreferredType = "wireguard";
+  nodeQRCache = new Map();
+  nodeQRDialog.showModal();
+  showNodeQRAt(nodeQRIndex);
+}
+
+nodeQRType.addEventListener("change", () => {
+  nodeQRPreferredType = nodeQRType.value;
+  showNodeQRAt(nodeQRIndex, nodeQRType.value);
+});
+nodeQRPrev.addEventListener("click", () => showNodeQRAt(nodeQRIndex - 1));
+nodeQRNext.addEventListener("click", () => showNodeQRAt(nodeQRIndex + 1));
+nodeQRDialog.addEventListener("keydown", event => {
+  if (!nodeQRDialog.open) return;
+  if (event.key === "ArrowLeft" && nodeQRIndex > 0) {
+    event.preventDefault();
+    showNodeQRAt(nodeQRIndex - 1);
+  } else if (event.key === "ArrowRight" && nodeQRIndex < nodeQRList.length - 1) {
+    event.preventDefault();
+    showNodeQRAt(nodeQRIndex + 1);
+  }
+});
+nodeQRDialog.addEventListener("close", () => {
+  nodeQRSeq++;
+  nodeQRCurrent = undefined;
+  nodeQRCache = new Map();
+  nodeQRImg.hidden = true;
+  nodeQRImg.removeAttribute("src");
+  nodeQRDownload.hidden = true;
+  nodeQRCopyRaw.hidden = true;
+  nodeQRSave.disabled = nodeQRCopy.disabled = nodeQRDownload.disabled = nodeQRCopyRaw.disabled = true;
+});
+nodeQRSave.addEventListener("click", () => {
+  if (!nodeQRCurrent) return;
+  const safe = (nodeQRCurrent.name || "node").replace(/[\\/:*?"<>|]/g, "_");
+  const tag = nodeQRCurrent.type === "wireguard" ? "-wg" : "";
+  triggerDownload(nodeQRCurrent.qr, `${safe}${tag}.png`);
+});
+nodeQRDownload.addEventListener("click", () => {
+  if (!nodeQRCurrent || nodeQRCurrent.type !== "wireguard") return;
+  const safe = (nodeQRCurrent.name || "node").replace(/[\\/:*?"<>|]/g, "_");
+  const url = URL.createObjectURL(new Blob([nodeQRCurrent.content], { type: "application/octet-stream" }));
+  triggerDownload(url, `${safe}.conf`);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+});
+nodeQRCopy.addEventListener("click", () => {
+  if (!nodeQRCurrent) return;
+  copy(nodeQRCurrent.content, nodeQRCurrent.type === "wireguard" ? "WireGuard 配置已复制" : "节点链接已复制");
+});
+nodeQRCopyRaw.addEventListener("click", () => {
+  if (!nodeQRCurrent?.upstream) return;
+  copy(nodeQRCurrent.upstream, "原始链接已复制");
+});
+
 const wgDialog = byId("wg-dialog");
-const wgLine = byId("wg-line");
+const wgTabs = byId("wg-tabs");
 const wgQR = byId("wg-qr");
+const wgLoading = byId("wg-loading");
+const wgCaption = byId("wg-caption");
+const wgPrev = byId("wg-prev");
+const wgNext = byId("wg-next");
+const wgSaveQR = byId("wg-save-qr");
+const wgCopy = byId("wg-copy");
+const wgCopyRaw = byId("wg-copy-raw");
 const wgDownload = byId("wg-download");
+const wgModeSingle = byId("wg-mode-single");
+const wgModeGrid = byId("wg-mode-grid");
+const wgSingleView = byId("wg-single-view");
+const wgGridView = byId("wg-grid-view");
+const wgGallery = byId("wg-gallery");
 let wgSubscription;
 let wgRequest = 0;
-let wgProfile;
+let wgCurrentLine = 1;
+let wgViewMode = "single";
+let wgCache = new Map();
 let wgExpiry;
+
+function wgLineName(subscription, line) {
+  return `${subscription.name}-${String(line).padStart(2, "0")}`;
+}
+
+function wgFileBase(subscription, line) {
+  return `RXC-${subscription.id}-${String(line).padStart(2, "0")}`;
+}
+
+function formatWGExpiry(expires) {
+  if (expires < 0) return "无限期 · 永不过期";
+  return `${new Date(expires * 1000).toLocaleString("zh-CN", { hour12: false })} 到期`;
+}
+
+function scheduleWGExpiry(expires) {
+  clearTimeout(wgExpiry);
+  if (expires < 0) return;
+  const delay = Math.max(0, expires * 1000 - Date.now());
+  if (delay > 2147483647) return;
+  wgExpiry = setTimeout(() => {
+    clearWGProfile();
+    feedback(byId("wg-error"), "该订阅已过期，请重新创建。");
+  }, delay);
+}
+
+function triggerDownload(href, filename) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  link.click();
+}
+
+function downloadWGConfig(subscription, line, config) {
+  const url = URL.createObjectURL(new Blob([config], { type: "application/octet-stream" }));
+  triggerDownload(url, `${wgFileBase(subscription, line)}.conf`);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
 
 function clearWGProfile() {
   wgRequest++;
   clearTimeout(wgExpiry);
-  wgProfile = undefined;
   wgQR.hidden = true;
   wgQR.removeAttribute("src");
-  wgDownload.disabled = true;
-  byId("wg-status").textContent = "";
+  wgLoading.hidden = true;
+  wgCaption.textContent = "";
+  wgSaveQR.disabled = wgCopy.disabled = wgCopyRaw.disabled = wgDownload.disabled = true;
   feedback(byId("wg-error"));
+  feedback(byId("wg-grid-error"));
 }
 
-async function showWGProfile() {
-  clearWGProfile();
-  const seq = wgRequest;
-  const line = Number(wgLine.value);
-  byId("wg-status").textContent = "正在生成二维码…";
-  try {
-    const profile = await request(`/relays/${wgSubscription.id}/wireguard`, "POST", { line });
-    if (!wgDialog.open || seq !== wgRequest) return;
-    const expiry = new Date(profile.expires * 1000);
-    byId("wg-status").textContent = `${expiry.toLocaleString("zh-CN", { hour12: false })} 到期`;
-    wgQR.src = profile.qr;
-    wgQR.hidden = false;
-    wgProfile = profile.config;
-    wgDownload.disabled = false;
-    wgExpiry = setTimeout(() => {
-      clearWGProfile();
-      feedback(byId("wg-error"), "该订阅已过期，请重新创建。");
-    }, Math.max(0, expiry.getTime() - Date.now()));
-  } catch (error) {
-    if (seq !== wgRequest) return;
-    byId("wg-status").textContent = "";
-    feedback(byId("wg-error"), error.message);
+async function fetchWGLine(line) {
+  if (wgCache.has(line)) return wgCache.get(line);
+  const profile = await request(`/relays/${wgSubscription.id}/wireguard`, "POST", { line });
+  wgCache.set(line, profile);
+  return profile;
+}
+
+function renderWGTabs() {
+  if (!wgSubscription) return;
+  const total = wgSubscription.relayCount;
+  const frag = document.createDocumentFragment();
+  for (let i = 1; i <= total; i++) {
+    const tab = element("button", `button compact wg-tab${i === wgCurrentLine ? " active" : ""}`, String(i).padStart(2, "0"));
+    tab.type = "button";
+    tab.role = "tab";
+    tab.setAttribute("aria-selected", String(i === wgCurrentLine));
+    tab.title = wgLineName(wgSubscription, i);
+    tab.addEventListener("click", () => showWGLine(i));
+    frag.append(tab);
   }
+  wgTabs.replaceChildren(frag);
+  wgPrev.disabled = wgCurrentLine <= 1;
+  wgNext.disabled = wgCurrentLine >= total;
+}
+
+async function showWGLine(line) {
+  if (!wgSubscription) return;
+  const total = wgSubscription.relayCount;
+  wgCurrentLine = Math.min(total, Math.max(1, line));
+  renderWGTabs();
+  const seq = ++wgRequest;
+  feedback(byId("wg-error"));
+  const label = wgLineName(wgSubscription, wgCurrentLine);
+  wgCaption.textContent = `${label} · ${wgCurrentLine} / ${total}`;
+
+  const cached = wgCache.get(wgCurrentLine);
+  if (cached) {
+    wgLoading.hidden = true;
+    wgQR.src = cached.qr;
+    wgQR.hidden = false;
+    byId("wg-status").textContent = formatWGExpiry(cached.expires);
+    wgSaveQR.disabled = wgCopy.disabled = wgDownload.disabled = false;
+    wgCopyRaw.disabled = !cached.upstream;
+    scheduleWGExpiry(cached.expires);
+  } else {
+    wgQR.hidden = true;
+    wgLoading.hidden = false;
+    wgSaveQR.disabled = wgCopy.disabled = wgCopyRaw.disabled = wgDownload.disabled = true;
+    try {
+      const profile = await fetchWGLine(wgCurrentLine);
+      if (!wgDialog.open || seq !== wgRequest) return;
+      wgLoading.hidden = true;
+      wgQR.src = profile.qr;
+      wgQR.hidden = false;
+      byId("wg-status").textContent = formatWGExpiry(profile.expires);
+      wgSaveQR.disabled = wgCopy.disabled = wgDownload.disabled = false;
+      wgCopyRaw.disabled = !profile.upstream;
+      scheduleWGExpiry(profile.expires);
+    } catch (error) {
+      if (seq !== wgRequest) return;
+      wgLoading.hidden = true;
+      feedback(byId("wg-error"), error.message);
+      return;
+    }
+  }
+  if (wgCurrentLine < total && !wgCache.has(wgCurrentLine + 1)) {
+    fetchWGLine(wgCurrentLine + 1).catch(() => {});
+  }
+}
+
+async function renderWGGallery() {
+  if (!wgSubscription) return;
+  const seq = ++wgRequest;
+  const total = wgSubscription.relayCount;
+  feedback(byId("wg-grid-error"));
+  wgGallery.replaceChildren();
+  const cards = [];
+  for (let i = 1; i <= total; i++) {
+    const card = element("div", "wg-gallery-card");
+    const title = element("div", "wg-gallery-title", `${wgLineName(wgSubscription, i)}`);
+    const box = element("div", "wg-gallery-qr-box");
+    const img = element("img", "enrollment-qr wg-gallery-img");
+    img.alt = `${wgLineName(wgSubscription, i)} 二维码`;
+    img.hidden = true;
+    img.title = "点击放大查看";
+    img.addEventListener("click", () => {
+      setWGViewMode("single");
+      showWGLine(i);
+    });
+    const spinner = element("span", "muted", "加载中…");
+    box.append(img, spinner);
+    const cardActions = element("div", "wg-gallery-actions");
+    const saveBtn = button("存图", "compact outlined", () => {
+      const p = wgCache.get(i);
+      if (p) triggerDownload(p.qr, `${wgFileBase(wgSubscription, i)}.png`);
+    });
+    const confBtn = button(".conf", "compact outlined", () => {
+      const p = wgCache.get(i);
+      if (p) downloadWGConfig(wgSubscription, i, p.config);
+    });
+    saveBtn.disabled = confBtn.disabled = true;
+    cardActions.append(saveBtn, confBtn);
+    card.append(title, box, cardActions);
+    wgGallery.append(card);
+    cards.push({ line: i, img, spinner, saveBtn, confBtn });
+  }
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(6, cards.length) }, async () => {
+    while (cursor < cards.length) {
+      const item = cards[cursor++];
+      if (!wgDialog.open || seq !== wgRequest) return;
+      try {
+        const profile = await fetchWGLine(item.line);
+        if (!wgDialog.open || seq !== wgRequest) return;
+        item.spinner.hidden = true;
+        item.img.src = profile.qr;
+        item.img.hidden = false;
+        item.saveBtn.disabled = item.confBtn.disabled = false;
+        byId("wg-status").textContent = formatWGExpiry(profile.expires);
+        scheduleWGExpiry(profile.expires);
+      } catch (error) {
+        if (seq !== wgRequest) return;
+        item.spinner.textContent = "加载失败";
+        feedback(byId("wg-grid-error"), error.message);
+      }
+    }
+  });
+  await Promise.all(workers);
+}
+
+function setWGViewMode(mode) {
+  wgViewMode = mode;
+  wgModeSingle.setAttribute("aria-pressed", String(mode === "single"));
+  wgModeGrid.setAttribute("aria-pressed", String(mode === "grid"));
+  wgSingleView.hidden = mode !== "single";
+  wgGridView.hidden = mode !== "grid";
+  if (mode === "grid") renderWGGallery();
+  else showWGLine(wgCurrentLine);
 }
 
 function openWireGuard(subscription) {
   wgSubscription = subscription;
-  wgLine.replaceChildren(...Array.from({ length: subscription.relayCount }, (_, i) =>
-    new Option(`${subscription.name}-${String(i + 1).padStart(2, "0")}`, String(i + 1))));
+  wgCache = new Map();
+  wgCurrentLine = 1;
+  byId("wg-status").textContent = formatWGExpiry(subscription.relayExpires);
+  wgModeGrid.hidden = subscription.relayCount <= 1;
   wgDialog.showModal();
-  showWGProfile();
+  setWGViewMode("single");
 }
 
-wgLine.addEventListener("change", showWGProfile);
+wgModeSingle.addEventListener("click", () => setWGViewMode("single"));
+wgModeGrid.addEventListener("click", () => setWGViewMode("grid"));
+wgPrev.addEventListener("click", () => showWGLine(wgCurrentLine - 1));
+wgNext.addEventListener("click", () => showWGLine(wgCurrentLine + 1));
+wgDialog.addEventListener("keydown", event => {
+  if (!wgDialog.open || wgViewMode !== "single" || !wgSubscription) return;
+  if (event.key === "ArrowLeft" && wgCurrentLine > 1) {
+    event.preventDefault();
+    showWGLine(wgCurrentLine - 1);
+  } else if (event.key === "ArrowRight" && wgCurrentLine < wgSubscription.relayCount) {
+    event.preventDefault();
+    showWGLine(wgCurrentLine + 1);
+  }
+});
 wgDialog.addEventListener("close", () => {
   clearWGProfile();
   wgSubscription = undefined;
-  wgLine.replaceChildren();
+  wgCache = new Map();
+  wgTabs.replaceChildren();
+  wgGallery.replaceChildren();
+});
+wgSaveQR.addEventListener("click", () => {
+  const profile = wgCache.get(wgCurrentLine);
+  if (!profile || !wgSubscription) return;
+  triggerDownload(profile.qr, `${wgFileBase(wgSubscription, wgCurrentLine)}.png`);
+});
+wgCopy.addEventListener("click", () => {
+  const profile = wgCache.get(wgCurrentLine);
+  if (!profile) return;
+  copy(profile.config, "WireGuard 配置已复制");
+});
+wgCopyRaw.addEventListener("click", () => {
+  const profile = wgCache.get(wgCurrentLine);
+  if (!profile?.upstream) return;
+  copy(profile.upstream, "原始链接已复制");
 });
 wgDownload.addEventListener("click", () => {
-  if (!wgProfile) return;
-  const link = document.createElement("a");
-  const url = URL.createObjectURL(new Blob([wgProfile], { type: "application/octet-stream" }));
-  link.href = url;
-  link.download = `RXC-${wgSubscription.id}-${wgLine.value}.conf`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  const profile = wgCache.get(wgCurrentLine);
+  if (!profile || !wgSubscription) return;
+  downloadWGConfig(wgSubscription, wgCurrentLine, profile.config);
 });
 
 const relayDialog = byId("relay-dialog");
+const relayEditDialog = byId("relay-edit-dialog");
+const relayEditForm = byId("relay-edit-form");
+const relayEditNever = byId("relay-edit-never");
+const relayEditMinutes = byId("relay-edit-minutes");
+let editingRelaySub = null;
+
+function syncRelayEditExpiryUI() {
+  const unlim = relayEditNever.checked;
+  relayEditMinutes.disabled = unlim;
+  if (unlim) {
+    relayEditMinutes.value = "";
+    relayEditMinutes.placeholder = "无限期";
+  } else {
+    relayEditMinutes.placeholder = editingRelaySub && editingRelaySub.relayExpires > 0 ? "留空则保持原到期时间" : "输入有效分钟数（1–10080）";
+  }
+}
+
+relayEditNever.addEventListener("change", syncRelayEditExpiryUI);
+
+async function openRelayEditor(subscription) {
+  editingRelaySub = subscription;
+  relayEditForm.reset();
+  feedback(relayEditForm.querySelector("[data-error]"));
+  relayEditForm.elements.name.value = subscription.name;
+  relayEditForm.elements.tags.value = (subscription.tags || []).join("，");
+  relayEditNever.checked = subscription.relayExpires < 0;
+  relayEditMinutes.value = "";
+  syncRelayEditExpiryUI();
+  const fmts = new Set(subscription.relayFormats || ["shadowrocket", "clash", "v2rayn", "wireguard"]);
+  for (const box of relayEditForm.querySelectorAll('input[name="editFormats"]')) {
+    box.checked = fmts.has(box.value);
+  }
+  relayEditDialog.showModal();
+  relayEditForm.elements.name.focus();
+  try {
+    const { wireguard } = await request("/relays");
+    const wgBox = byId("relay-edit-wg");
+    wgBox.disabled = !wireguard;
+    if (!wireguard) wgBox.checked = false;
+  } catch {}
+}
+
+relayEditForm.addEventListener("submit", event => {
+  event.preventDefault();
+  if (!editingRelaySub) return;
+  const name = relayEditForm.elements.name.value.trim();
+  const formats = [...relayEditForm.querySelectorAll('input[name="editFormats"]:checked')].map(b => b.value);
+  const tags = readTags(relayEditForm.elements.tags.value);
+  let minutes = -1;
+  if (relayEditNever.checked) {
+    minutes = editingRelaySub.relayExpires < 0 ? -1 : 0;
+  } else if (relayEditMinutes.value.trim() !== "") {
+    minutes = Number(relayEditMinutes.value);
+  } else if (editingRelaySub.relayExpires < 0) {
+    minutes = 60;
+  }
+  runDialogAction(relayEditForm, async () => {
+    if (!name) throw new Error("请输入订阅名称。");
+    if (!formats.length) throw new Error("请至少选择一种订阅类型。");
+    await request(`/relays/${editingRelaySub.id}`, "PUT", {
+      name, formats, minutes, tags, syncTags: true,
+    });
+    relayEditDialog.close();
+    notify("中转订阅已更新");
+    await reload();
+  });
+});
 const relayForm = byId("relay-form");
 const relaySubmit = byId("relay-submit");
+const relayNeverExpire = byId("relay-never-expire");
+const relayMinutes = byId("relay-minutes");
+const relayFormatsBox = byId("relay-formats");
+const relayFormatWG = byId("relay-format-wg");
 let relayID = 0;
+let relayServerHasWG = true;
+
+function syncRelayExpiryInput() {
+  const unlimited = relayNeverExpire.checked;
+  relayMinutes.disabled = !!relayID || unlimited;
+  relayMinutes.required = !relayID && !unlimited;
+  if (unlimited) {
+    relayMinutes.value = "";
+    relayMinutes.placeholder = "无限期";
+  } else {
+    relayMinutes.placeholder = "";
+    if (!relayMinutes.value) relayMinutes.value = "60";
+  }
+}
+
+function relayFormatCheckboxes() {
+  return [...relayForm.querySelectorAll('input[name="formats"]')];
+}
+
+function setRelayFormatSelection(selected) {
+  const set = new Set(selected);
+  for (const box of relayFormatCheckboxes()) {
+    if (box.value === "wireguard" && !relayServerHasWG) {
+      box.checked = false;
+      continue;
+    }
+    box.checked = set.has(box.value);
+  }
+}
 
 function setRelayBatch(id) {
   relayID = id;
   relayForm.elements.name.disabled = !!id;
-  relayForm.elements.minutes.disabled = !!id;
-  byId("relay-title").textContent = id ? "追加中转线路" : "临时中转";
+  relayNeverExpire.disabled = !!id;
+  relayFormatsBox.disabled = !!id;
+  syncRelayExpiryInput();
+  byId("relay-title").textContent = id ? "追加中转线路" : "中转订阅";
   relaySubmit.textContent = id ? "检测并追加" : "检测并生成订阅";
   byId("relay-close").textContent = id ? "查看订阅" : "关闭";
 }
@@ -1530,27 +2454,54 @@ async function openRelay(subscription) {
   relayForm.reset();
   byId("relay-result").hidden = true;
   feedback(relayForm.querySelector("[data-error]"));
+  relayNeverExpire.checked = subscription ? subscription.relayExpires < 0 : false;
   setRelayBatch(subscription?.id || 0);
   if (subscription) {
     relayForm.elements.name.value = subscription.name;
-    relayForm.elements.minutes.value = Math.max(0, Math.ceil((subscription.relayExpires * 1000 - Date.now()) / 60000));
+    relayForm.elements.tags.value = (subscription.tags || []).join("，");
+    if (subscription.relayExpires >= 0) {
+      relayMinutes.value = Math.max(1, Math.ceil((subscription.relayExpires * 1000 - Date.now()) / 60000));
+    }
+    setRelayFormatSelection(subscription.relayFormats || ["shadowrocket", "clash", "v2rayn", "wireguard"]);
+  } else {
+    setRelayFormatSelection(["shadowrocket", "clash", "v2rayn", "wireguard"]);
   }
+  syncRelayExpiryInput();
   relaySubmit.disabled = true;
   const status = byId("relay-status");
   status.textContent = "正在读取中转设置…";
   relayDialog.showModal();
   try {
     const { address, wireguard } = await request("/relays");
+    relayServerHasWG = !!wireguard;
+    relayFormatWG.disabled = !wireguard;
+    if (!wireguard) relayFormatWG.checked = false;
     if (!address) {
       status.textContent = "尚未启用。在服务器设置 RXCONTROL_RELAY_ADDR 为公网主机:UDP端口，重启 RXControl 后即可使用。";
       return;
     }
-    status.textContent = `Hysteria2 · ${address} · 仅转发 TCP。${wireguard ? "生成后可在订阅卡片查看 WireGuard 二维码。" : ""}追加线路不会延长有效期。`;
+    status.textContent = `Hysteria2 · ${address} · 仅转发 TCP。${wireguard ? "支持普通三端与 WireGuard 扫码按需组合。" : "未配置 RXCONTROL_WG_ADDR，仅支持普通三端订阅。"}`;
     relaySubmit.disabled = false;
     relayForm.elements.text.focus();
   } catch (error) {
     status.textContent = error.message;
   }
+}
+
+relayNeverExpire.addEventListener("change", syncRelayExpiryInput);
+for (const presetBtn of relayForm.querySelectorAll("[data-relay-preset]")) {
+  presetBtn.addEventListener("click", () => {
+    if (relayID) return;
+    const preset = presetBtn.dataset.relayPreset;
+    if (preset === "standard") setRelayFormatSelection(["shadowrocket", "clash", "v2rayn"]);
+    else if (preset === "wireguard") {
+      if (!relayServerHasWG) {
+        notify("服务器未启用 WireGuard 中转");
+        return;
+      }
+      setRelayFormatSelection(["wireguard"]);
+    } else setRelayFormatSelection(["shadowrocket", "clash", "v2rayn", "wireguard"]);
+  });
 }
 
 byId("create-relay").addEventListener("click", () => openRelay());
@@ -1565,14 +2516,20 @@ relayForm.addEventListener("submit", event => {
   event.preventDefault();
   if (relaySubmit.disabled) return;
   runDialogAction(relayForm, async () => {
-    const { text, name, mode, minutes } = relayForm.elements;
+    const { text, name, mode, tags: tagsInput } = relayForm.elements;
+    const formats = relayFormatCheckboxes().filter(box => box.checked).map(box => box.value);
+    if (!relayID && !formats.length) {
+      throw new Error("请至少选择一种订阅类型。");
+    }
+    const minutesValue = relayNeverExpire.checked ? 0 : Number(relayMinutes.value);
+    const tags = readTags(tagsInput.value);
     const lines = text.value.split("\n");
     byId("relay-result").hidden = true;
     relaySubmit.textContent = "正在检测…";
-    text.readOnly = name.readOnly = minutes.readOnly = mode.disabled = true;
+    text.readOnly = name.readOnly = tagsInput.readOnly = relayMinutes.readOnly = mode.disabled = true;
     try {
       const result = await request("/relays", "POST", {
-        text: text.value, mode: mode.value, name: name.value, minutes: Number(minutes.value), id: relayID,
+        text: text.value, mode: mode.value, name: name.value, minutes: minutesValue, formats, tags, id: relayID,
       });
       if (!relayDialog.open) return;
       const failed = result.results.filter(item => item.reason);
@@ -1588,7 +2545,7 @@ relayForm.addEventListener("submit", event => {
           const count = result.results.filter(item => item.kind === kind && !item.duplicate).length;
           return count ? `${kind.toUpperCase()} × ${count}` : "";
         }).filter(Boolean).join("，");
-        notify(result.added ? `已添加 ${types}，订阅链接可直接复制` : "这些线路已在订阅中");
+        notify(result.added ? `已添加 ${types}，中转订阅已就绪` : "这些线路已在订阅中");
         return;
       }
       byId("relay-summary").textContent = `已添加 ${result.added} 条 · 请修正输入框中剩余的 ${failed.length} 条后重试`;
@@ -1596,13 +2553,160 @@ relayForm.addEventListener("submit", event => {
         element("li", "", `第 ${item.line} 行 · ${item.duplicate ? "已跳过重复行" : item.reason || item.kind.toUpperCase()}`)));
       byId("relay-result").hidden = false;
     } finally {
-      text.readOnly = name.readOnly = minutes.readOnly = mode.disabled = false;
+      text.readOnly = name.readOnly = tagsInput.readOnly = relayMinutes.readOnly = mode.disabled = false;
       setRelayBatch(relayID);
     }
   });
 });
 
 byId("create-subscription").addEventListener("click", () => openSubscription());
+byId("create-sub-admin").addEventListener("click", () => openSubAdmin());
+byId("goto-locked-subadmins").addEventListener("click", () => { location.hash = "sub-admins"; });
+byId("sub-admin-empty-action").addEventListener("click", () => openSubAdmin());
+subAdminForm.addEventListener("change", updateSubAdminPreview);
+subAdminForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const data = new FormData(subAdminForm);
+  const payload = {
+    name: data.get("name").trim(),
+    password: data.get("password"),
+    tags: data.getAll("tags"),
+  };
+  runDialogAction(subAdminForm, async () => {
+    if (!payload.name) throw new Error("请输入页面名称。");
+    if (!payload.tags.length) throw new Error("请至少勾选一个标签。");
+    if (!editedSubAdmin && (!payload.password || payload.password.length < 4)) throw new Error("请设置至少 4 位访问密码。");
+    if (editedSubAdmin) await request(`/sub-admins/${editedSubAdmin}`, "PUT", payload);
+    else await request("/sub-admins", "POST", payload);
+    subAdminDialog.close();
+    location.hash = "sub-admins";
+    notify("子管理页已保存");
+    await reload();
+  });
+});
+function populateBatchTagsOptions() {
+  const level = byId("batch-tags-level").value;
+  const isSecondary = level === "secondary";
+  const selectedNodes = state.nodes.filter(n => state.selected.has(n.id));
+  const getter = isSecondary ? subTagsOf : tagsOf;
+  const allGetter = isSecondary ? allSubTags : allTags;
+  const existingTags = [...new Set(selectedNodes.flatMap(getter))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+  const fromSelect = byId("batch-tags-from");
+  fromSelect.replaceChildren(
+    ...(existingTags.length ? existingTags.map(t => new Option(t, t)) : [new Option(isSecondary ? "所选节点暂无二级标签" : "所选节点暂无一级标签", "")]),
+  );
+  const chips = byId("batch-tags-chips");
+  const allChipTags = [...new Set([...existingTags, ...allGetter()])];
+  chips.replaceChildren(...allChipTags.map(tag => button(tag, "compact", () => {
+    const input = byId("batch-tags-input");
+    const cur = readTags(input.value);
+    if (!cur.includes(tag)) cur.push(tag);
+    input.value = cur.join("，");
+  })));
+  byId("batch-tags-existing-wrap").hidden = !allChipTags.length;
+}
+
+byId("batch-tags-button").addEventListener("click", () => {
+  const nodeIds = [...state.selected];
+  if (!nodeIds.length) return;
+  batchTagsForm.reset();
+  feedback(batchTagsForm.querySelector("[data-error]"));
+  byId("batch-tags-summary").textContent = `已选 ${nodeIds.length} 个节点`;
+  populateBatchTagsOptions();
+  syncBatchTagsMode();
+  batchTagsDialog.showModal();
+  byId("batch-tags-input").focus();
+});
+
+byId("batch-tags-level").addEventListener("change", () => {
+  populateBatchTagsOptions();
+  syncBatchTagsMode();
+});
+
+function syncBatchTagsMode() {
+  const mode = byId("batch-tags-mode").value;
+  const isRename = mode === "rename";
+  byId("batch-tags-list-wrap").hidden = isRename;
+  byId("batch-tags-rename-wrap").hidden = !isRename;
+  const helpMap = {
+    add: "将追加到所选节点的现有标签中（自动去重）。",
+    remove: "将从所选节点中移除填写的标签。",
+    replace: "将用填写的标签覆盖所选节点的全部原标签（留空则清空标签）。",
+  };
+  byId("batch-tags-help").textContent = helpMap[mode] || "";
+}
+
+byId("batch-tags-mode").addEventListener("change", syncBatchTagsMode);
+batchTagsForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const nodeIds = [...state.selected];
+  if (!nodeIds.length) return;
+  const mode = byId("batch-tags-mode").value;
+  const tags = readTags(byId("batch-tags-input").value);
+  const from = byId("batch-tags-from").value.trim();
+  const to = byId("batch-tags-to").value.trim();
+  const level = byId("batch-tags-level").value;
+  const endpoint = level === "secondary" ? "/nodes/batch-sub-tags" : "/nodes/batch-tags";
+  runDialogAction(batchTagsForm, async () => {
+    if ((mode === "add" || mode === "remove") && !tags.length) throw new Error("请填写至少一个标签。");
+    if (mode === "rename" && (!from || !to)) throw new Error("请选择原标签并填写新标签名。");
+    const res = await request(endpoint, "POST", { nodeIds, mode, tags, from, to });
+    batchTagsDialog.close();
+    notify(`已更新 ${res.updated} 个节点的${level === "secondary" ? "二级" : "一级"}标签`);
+    await reload();
+  });
+});
+
+byId("batch-rotate-button").addEventListener("click", async () => {
+  const nodeIds = state.nodes.filter(node => state.selected.has(node.id) && node.isRelay).map(node => node.id);
+  if (!nodeIds.length) return;
+  const btn = byId("batch-rotate-button");
+  btn.disabled = true;
+  btn.textContent = `轮转中 (${nodeIds.length})…`;
+  try {
+    const res = await request("/nodes/rotate", "POST", { nodeIds });
+    notify(`批量轮转完成：成功 ${res.successCount}，失败 ${res.failedCount}`);
+    await reload();
+  } catch (err) {
+    notify(`批量轮转失败：${err.message}`);
+  } finally {
+    btn.textContent = "批量轮转";
+    renderSelection();
+  }
+});
+byId("batch-delete-button").addEventListener("click", () => {
+  const nodeIds = [...state.selected];
+  if (!nodeIds.length) return;
+  openConfirmation(
+    "批量删除节点",
+    `确定删除选中的 ${nodeIds.length} 个节点？相关中转订阅与 WireGuard 线路也会同步移除。`,
+    "确认删除",
+    async () => {
+      const res = await request("/nodes/batch-delete", "POST", { nodeIds });
+      state.selected.clear();
+      return `已删除 ${res.deleted} 个节点`;
+    },
+  );
+});
+byId("check-exit-ips-button").addEventListener("click", async () => {
+  const selectedRelay = state.nodes.filter(node => state.selected.has(node.id) && node.isRelay).map(node => node.id);
+  const btn = byId("check-exit-ips-button");
+  btn.dataset.busy = "1";
+  btn.disabled = true;
+  btn.textContent = selectedRelay.length ? `检测中 (${selectedRelay.length})…` : "检测中…";
+  try {
+    const res = await request("/nodes/check-exit-ips", "POST", selectedRelay.length ? { nodeIds: selectedRelay } : {});
+    await reload();
+    const dupCount = state.nodes.filter(n => n.duplicateIpWith?.length).length;
+    notify(`出口 IP 检测完成：成功 ${res.checked}，失败 ${res.failed}` + (dupCount ? `，发现 ${dupCount} 个撞 IP 节点` : "，未发现撞 IP"));
+  } catch (err) {
+    notify(`出口 IP 检测失败：${err.message}`);
+  } finally {
+    delete btn.dataset.busy;
+    btn.textContent = "检测撞 IP";
+    btn.disabled = !state.nodes.some(n => n.isRelay);
+  }
+});
 byId("subscription-search").addEventListener("input", renderSubscriptionList);
 byId("subscription-mode").addEventListener("change", renderSubscriptionList);
 byId("subscription-empty-action").addEventListener("click", () => {
@@ -1719,9 +2823,14 @@ byId("node-form").addEventListener("submit", event => {
   const form = event.currentTarget;
   const name = form.elements.name.value.trim();
   const tags = readTags(form.elements.tags.value);
+  const subTags = readTags(form.elements.subTags.value);
+  const payload = { name, tags, subTags };
+  if (!byId("node-rotate-url-field").hidden) {
+    payload.rotateUrl = form.elements.rotateUrl.value.trim();
+  }
   runDialogAction(form, async () => {
     if (!name) throw new Error("请输入节点名称。");
-    await request(`/nodes/${editedNode}`, "PUT", { name, tags });
+    await request(`/nodes/${editedNode}`, "PUT", payload);
     nodeDialog.close();
     notify("节点已保存");
     await reload();

@@ -16,6 +16,7 @@ import (
 type subscriptionView struct {
 	RelayExpires    int64    `json:"relayExpires,omitempty"`
 	RelayCount      int      `json:"relayCount,omitempty"`
+	RelayFormats    []string `json:"relayFormats,omitempty"`
 	ID              int64    `json:"id"`
 	Name            string   `json:"name"`
 	Mode            string   `json:"mode"`
@@ -29,14 +30,26 @@ type subscriptionView struct {
 
 func (a *app) subscriptionView(item subscription) subscriptionView {
 	prefix := a.publicURL + "/s/" + item.Token + "/"
+	v2raynURL := prefix + "v2rayn"
+	clashURL := prefix + "clash.yaml"
+	shadowrocketURL := prefix + "shadowrocket"
 	if item.RelayExpires != 0 {
 		item.Mode = "relay"
+		if !hasRelayFormat(item.RelayFormats, "v2rayn") {
+			v2raynURL = ""
+		}
+		if !hasRelayFormat(item.RelayFormats, "clash") {
+			clashURL = ""
+		}
+		if !hasRelayFormat(item.RelayFormats, "shadowrocket") {
+			shadowrocketURL = ""
+		}
 	}
 	return subscriptionView{
-		RelayExpires: item.RelayExpires, RelayCount: item.RelayCount,
+		RelayExpires: item.RelayExpires, RelayCount: item.RelayCount, RelayFormats: item.RelayFormats,
 		ID: item.ID, Name: item.Name, Mode: item.Mode, NodeIDs: item.NodeIDs, Tags: item.Tags,
-		V2RayNURL: prefix + "v2rayn", ClashURL: prefix + "clash.yaml",
-		ShadowrocketURL: prefix + "shadowrocket", CreatedAt: item.CreatedAt,
+		V2RayNURL: v2raynURL, ClashURL: clashURL,
+		ShadowrocketURL: shadowrocketURL, CreatedAt: item.CreatedAt,
 	}
 }
 
@@ -185,7 +198,7 @@ func (a *app) getFeed(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	nodes, err := a.store.feed(r.Context(), token, a.relay)
+	nodes, err := a.store.feed(r.Context(), token, format, a.relay)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return

@@ -47,6 +47,7 @@
       <nav aria-label="主菜单">
         <a class="nav-link" data-page="nodes" href="#nodes"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.5M7 17.5h.5"/></svg>节点池<span class="nav-count" id="nav-node-count">0</span></a>
         <a class="nav-link" data-page="subscriptions" href="#subscriptions"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m10 13 4-4m-4 1 5-5a4.25 4.25 0 0 1 6 6l-4 4m-3-1-5 5a4.25 4.25 0 0 1-6-6l4-4"/></svg>订阅管理<span class="nav-count" id="nav-sub-count">0</span></a>
+        <a class="nav-link" data-page="sub-admins" href="#sub-admins"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 19a6 6 0 0 1 12 0"/><circle cx="17" cy="9.5" r="2.5"/><path d="M15.5 19a4.5 4.5 0 0 1 5.5-4.3"/></svg>子管理页<span class="nav-count" id="nav-subadmin-count">0</span></a>
         <a class="nav-link" data-page="node-settings" href="#node-settings"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>节点设置</a>
       </nav>
       <div class="sidebar-actions">
@@ -57,6 +58,7 @@
 
     <main class="content">
       <div id="load-failure" class="feedback load-error" role="alert" hidden><span id="load-error"></span><button id="retry-load" type="button" class="button compact">重新加载</button></div>
+      <div id="subadmin-lock-alert" class="feedback load-error" role="alert" hidden><span id="subadmin-lock-message"></span><button id="goto-locked-subadmins" type="button" class="button compact">去解锁</button></div>
       <section id="nodes-view" aria-labelledby="nodes-title">
         <div class="page-header node-page-header">
           <div class="title-block"><h1 id="nodes-title">节点池</h1><small id="last-updated" role="status"></small></div>
@@ -78,7 +80,8 @@
               <label class="search-field"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="node-search" type="search" aria-label="搜索节点" placeholder="搜索名称、标签或服务器"></label>
               <button id="filters-toggle" class="button mobile-toggle" type="button" aria-expanded="false" aria-controls="extra-filters">筛选</button>
               <div id="extra-filters">
-                <select id="tag-filter" aria-label="按标签筛选"><option value="">全部标签</option></select>
+                <select id="tag-filter" aria-label="按一级标签筛选"><option value="">全部一级标签</option></select>
+                <select id="subtag-filter" aria-label="按二级标签筛选"><option value="">全部二级标签</option></select>
                 <select id="scheme-filter" aria-label="按协议筛选"><option value="">全部协议</option></select>
                 <select id="clash-filter" aria-label="按 Clash 支持情况筛选"><option value="">全部 Clash 状态</option><option value="yes">可导入</option><option value="no">会跳过</option></select>
                 <select id="node-sort" aria-label="节点排序"><option value="">默认排序</option><option value="name">名称顺序</option><option value="fast">低延迟优先</option><option value="slow">高延迟优先</option><option value="longest">离线最久优先</option></select>
@@ -94,6 +97,10 @@
               <div class="selection-actions" id="selection-actions">
                 <button id="test-tags-button" class="button" type="button" aria-describedby="test-tags-target test-tags-privacy" disabled>测试并打标签</button>
                 <button id="batch-rename-button" class="button" type="button" disabled>批量命名</button>
+                <button id="batch-tags-button" class="button" type="button" disabled>批量标签</button>
+                <button id="batch-rotate-button" class="button" type="button" disabled>批量轮转</button>
+                <button id="check-exit-ips-button" class="button" type="button">检测撞 IP</button>
+                <button id="batch-delete-button" class="button danger-text" type="button" disabled>批量删除</button>
                 <button id="create-selected" class="button outlined" type="button" disabled>生成订阅</button>
               </div>
             </div>
@@ -108,12 +115,13 @@
               <progress id="test-tags-progress" aria-label="节点测试进度" value="0" max="1" hidden></progress>
               <p id="test-tags-summary" role="status" aria-live="polite"></p>
             </div>
+            <p id="dup-ip-alert" class="dup-ip-alert" role="alert" hidden></p>
           </div>
           <div id="node-table-wrap" class="table-wrap" tabindex="-1" hidden>
             <table role="table">
               <thead><tr>
                 <th class="check-cell" scope="col"><label class="select-all-label"><input id="select-all" type="checkbox" aria-label="全选本页节点"><span>全选本页</span></label></th>
-                <th scope="col">节点与服务器</th><th scope="col">标签</th><th scope="col">监测状态</th><th scope="col">Clash</th><th scope="col">操作</th>
+                <th scope="col">节点与服务器</th><th scope="col">一级 / 二级标签</th><th scope="col">监测状态</th><th scope="col">Clash</th><th scope="col">操作</th>
               </tr></thead>
               <tbody id="node-rows"></tbody>
             </table>
@@ -136,13 +144,13 @@
         <div class="page-header">
           <h1 id="subscriptions-title">订阅管理</h1>
           <div class="page-actions">
-            <button id="create-relay" class="button outlined" type="button">临时中转</button>
+            <button id="create-relay" class="button outlined" type="button">中转订阅</button>
             <button id="create-subscription" class="button primary" type="button"><span aria-hidden="true">＋</span> 新建订阅</button>
           </div>
         </div>
         <div class="subscription-filters" id="subscription-filters" hidden>
           <input id="subscription-search" type="search" aria-label="搜索订阅" placeholder="搜索订阅名称或标签">
-          <select id="subscription-mode" aria-label="按订阅范围筛选"><option value="">全部范围</option><option value="relay">临时中转</option><option value="selected">指定节点</option><option value="tags">按标签</option><option value="all">全部节点</option></select>
+          <select id="subscription-mode" aria-label="按订阅范围筛选"><option value="">全部范围</option><option value="relay">中转订阅</option><option value="selected">指定节点</option><option value="tags">按标签</option><option value="all">全部节点</option></select>
           <span class="muted" role="status" id="subscription-count"></span>
         </div>
         <div id="subscription-list" class="subscription-list"></div>
@@ -150,6 +158,24 @@
           <span class="empty-icon" aria-hidden="true">⛓</span>
           <h2 id="subscription-empty-title">还没有订阅链接</h2>
           <button id="subscription-empty-action" class="button outlined" type="button">新建订阅</button>
+        </div>
+      </section>
+
+      <section id="sub-admins-view" aria-labelledby="sub-admins-title" hidden>
+        <div class="page-header">
+          <div class="title-block">
+            <h1 id="sub-admins-title">子管理页</h1>
+            <small class="muted">按标签创建独立密码访问页面，仅开放复制、二维码与 IP 轮转，不暴露管理员权限。</small>
+          </div>
+          <div class="page-actions">
+            <button id="create-sub-admin" class="button primary" type="button"><span aria-hidden="true">＋</span> 新建子管理页</button>
+          </div>
+        </div>
+        <div id="sub-admin-list" class="subscription-list"></div>
+        <div id="sub-admin-empty" class="panel empty" hidden>
+          <span class="empty-icon" aria-hidden="true">☷</span>
+          <h2>还没有子管理页</h2>
+          <button id="sub-admin-empty-action" class="button outlined" type="button">新建子管理页</button>
         </div>
       </section>
 
@@ -211,6 +237,17 @@ Content-Type: application/json
             </div>
             <form id="deployment-form">
               <fieldset id="deployment-controls" class="form-grid settings-fields deployment-fields" disabled>
+                <label class="chain-deploy-toggle">
+                  <input id="deployment-chained" name="chained" type="checkbox">
+                  <span class="chain-deploy-toggle-text">
+                    <strong>链式代理部署（生成中间节点 + 落地节点命令）</strong>
+                    <small>勾选后同时生成中间节点与落地节点两条部署命令；执行先后顺序不限，两端各自向 RXControl 注册节点后自动完成链式配对并以链式代理呈现。</small>
+                  </span>
+                </label>
+                <div id="deployment-relay-header" class="chain-stage-header" hidden>
+                  <span class="pill chain-relay-pill">⛓ 中间节点（前置入口）</span>
+                  <small class="muted">客户端连接此入口，流量将自动加密转发至配对的落地节点</small>
+                </div>
                 <div class="deployment-grid">
                   <label class="field">协议<select name="protocol"><option value="hysteria2">Hysteria2</option><option value="vless">VLESS + REALITY（原生 TCP + Vision）</option><option value="anytls">AnyTLS</option><option value="tuic">TUIC</option></select></label>
                   <label class="field">启动方式<select name="start"><option value="auto">自动选择</option><option value="systemd">systemd</option><option value="openrc">OpenRC</option><option value="background">后台运行</option></select></label>
@@ -231,7 +268,7 @@ Content-Type: application/json
                   <p class="muted">填写节点服务器上的文件路径，或留空在安装时输入。</p>
                 </fieldset>
                 <details>
-                  <summary>更多选项</summary>
+                  <summary id="deployment-more-summary">更多选项</summary>
                   <div class="deployment-grid deployment-details">
                     <label class="field">公网域名或 IP<input name="host" maxlength="253" placeholder="留空自动识别" spellcheck="false"></label>
                     <label class="field">本机监听端口<input name="port" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="随机 20001–65535"></label>
@@ -241,9 +278,45 @@ Content-Type: application/json
                     <label class="field">标签<input name="tags" placeholder="用逗号分隔"></label>
                   </div>
                 </details>
+                <fieldset id="deployment-exit-section" class="form-grid settings-fields deployment-fields chain-exit-box" hidden disabled>
+                  <div class="chain-stage-header">
+                    <span class="pill chain-exit-pill">⛓ 落地节点（出口落地）</span>
+                    <small class="muted">最终访问目标网站的出口服务器，标签与启动方式可沿用上方设置</small>
+                  </div>
+                  <div class="deployment-grid">
+                    <label class="field">落地协议<select name="exitProtocol"><option value="hysteria2">Hysteria2</option><option value="vless">VLESS + REALITY（原生 TCP + Vision）</option><option value="anytls">AnyTLS</option><option value="tuic">TUIC</option></select></label>
+                    <label class="field">落地启动方式<select name="exitStart"><option value="">同中间节点</option><option value="auto">自动选择</option><option value="systemd">systemd</option><option value="openrc">OpenRC</option><option value="background">后台运行</option></select></label>
+                    <div class="field">
+                      <label for="deployment-exit-sni">落地 SNI（可选）</label>
+                      <div class="deployment-sni-row">
+                        <input id="deployment-exit-sni" name="exitSni" maxlength="253" placeholder="留空使用 tls" spellcheck="false">
+                        <button id="random-deployment-exit-sni" class="button outlined" type="button" aria-label="随机填入落地 VLESS SNI" aria-controls="deployment-exit-sni" hidden>随机</button>
+                      </div>
+                    </div>
+                  </div>
+                  <fieldset id="deployment-exit-certificates" class="form-grid settings-fields deployment-fields" hidden disabled>
+                    <legend class="deployment-legend">落地节点 TLS 证书</legend>
+                    <div class="deployment-grid">
+                      <label class="field">证书链路径<input name="exitCert" placeholder="/etc/ssl/fullchain.pem" spellcheck="false"></label>
+                      <label class="field">私钥路径<input name="exitKey" placeholder="/etc/ssl/privkey.pem" spellcheck="false"></label>
+                    </div>
+                    <p class="muted">填写落地节点服务器上的文件路径，或留空在安装时输入。</p>
+                  </fieldset>
+                  <details>
+                    <summary>落地节点更多选项</summary>
+                    <div class="deployment-grid deployment-details">
+                      <label class="field">公网域名或 IP<input name="exitHost" maxlength="253" placeholder="留空自动识别" spellcheck="false"></label>
+                      <label class="field">本机监听端口<input name="exitPort" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="随机 20001–65535"></label>
+                      <label class="field">公网端口<input name="exitPublicPort" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="默认同监听端口"></label>
+                      <label class="field">节点名称<input name="exitName" maxlength="120" placeholder="默认使用节点主机名"></label>
+                      <label class="field">登记编号<input name="exitNodeId" maxlength="120" placeholder="默认生成并保留" spellcheck="false"></label>
+                      <label class="field">独立标签（可选）<input name="exitTags" placeholder="留空则沿用上方标签"></label>
+                    </div>
+                  </details>
+                </fieldset>
                 <p class="muted">命令自带有效期为 24 小时的登记令牌。</p>
                 <p class="feedback" id="deployment-error" role="alert" hidden></p>
-                <div><button class="button primary" type="submit">生成命令</button></div>
+                <div><button class="button primary" id="deployment-submit" type="submit">生成命令</button></div>
               </fieldset>
             </form>
             <div class="settings-result" id="deployment-result" hidden>
@@ -254,6 +327,33 @@ Content-Type: application/json
                 <button class="button outlined" id="copy-deployment-command" type="button">复制命令</button>
                 <button class="button text-button" id="download-deployment-script" type="button">下载脚本</button>
               </div>
+            </div>
+            <div class="settings-result chain-commands-result" id="deployment-chain-result" hidden>
+              <div class="chain-commands-grid">
+                <div class="chain-command-card">
+                  <div class="chain-stage-header">
+                    <span class="pill chain-relay-pill">① 中间节点（前置入口）命令</span>
+                    <small class="muted">在中转 / 前置服务器上以 root 执行</small>
+                  </div>
+                  <textarea id="deployment-relay-command" class="deployment-command" readonly spellcheck="false" wrap="off" aria-label="中间节点部署命令"></textarea>
+                  <div class="settings-actions">
+                    <button class="button outlined" id="copy-relay-command" type="button">复制中间节点命令</button>
+                    <button class="button text-button" id="download-relay-script" type="button">下载中间节点脚本</button>
+                  </div>
+                </div>
+                <div class="chain-command-card">
+                  <div class="chain-stage-header">
+                    <span class="pill chain-exit-pill">② 落地节点（出口落地）命令</span>
+                    <small class="muted">在落地 / 出口服务器上以 root 执行</small>
+                  </div>
+                  <textarea id="deployment-exit-command" class="deployment-command" readonly spellcheck="false" wrap="off" aria-label="落地节点部署命令"></textarea>
+                  <div class="settings-actions">
+                    <button class="button outlined" id="copy-exit-command" type="button">复制落地节点命令</button>
+                    <button class="button text-button" id="download-exit-script" type="button">下载落地节点脚本</button>
+                  </div>
+                </div>
+              </div>
+              <p class="muted" id="deployment-chain-expiry"></p>
             </div>
           </section>
         </div>
@@ -279,29 +379,109 @@ Content-Type: application/json
     </div>
   </dialog>
 
-  <dialog id="wg-dialog" aria-labelledby="wg-title">
+  <dialog id="wg-dialog" class="wide-dialog" aria-labelledby="wg-title">
     <div class="form-grid">
       <div class="dialog-heading"><h2 id="wg-title">WireGuard 扫码</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
-      <label class="field">中转线路<select id="wg-line"></select></label>
-      <p class="muted" id="wg-status" role="status"></p>
-      <img id="wg-qr" class="enrollment-qr" width="320" alt="WireGuard 手机导入二维码" hidden>
-      <p class="feedback" id="wg-error" role="alert" hidden></p>
-      <small>在手机 WireGuard 点「＋ → 扫描二维码」。同一条线路共用一份密钥，请勿分享或在多台设备同时使用。仅转发 TCP 和 DNS。</small>
-      <div class="dialog-actions"><button class="button" type="button" data-close>关闭</button><button id="wg-download" type="button" class="button primary" disabled>下载 .conf</button></div>
+      <div class="wg-toolbar">
+        <p class="muted" id="wg-status" role="status"></p>
+        <div class="wg-view-switch" role="group" aria-label="切换查看方式">
+          <button id="wg-mode-single" type="button" class="button compact" aria-pressed="true">单张切换</button>
+          <button id="wg-mode-grid" type="button" class="button compact" aria-pressed="false">全部平铺</button>
+        </div>
+      </div>
+      <div id="wg-single-view" class="form-grid wg-single-view">
+        <div id="wg-tabs" class="wg-tabs" role="tablist" aria-label="中转线路列表"></div>
+        <div class="wg-stage">
+          <button id="wg-prev" type="button" class="button wg-nav-btn" aria-label="上一条线路">‹</button>
+          <figure class="wg-figure">
+            <div class="wg-qr-box">
+              <img id="wg-qr" class="enrollment-qr" width="280" height="280" alt="WireGuard 手机导入二维码" hidden>
+              <span id="wg-loading" class="muted" hidden>正在生成二维码…</span>
+            </div>
+            <figcaption id="wg-caption" class="wg-caption"></figcaption>
+          </figure>
+          <button id="wg-next" type="button" class="button wg-nav-btn" aria-label="下一条线路">›</button>
+        </div>
+        <p class="feedback" id="wg-error" role="alert" hidden></p>
+        <small>每条线路对应一张独立二维码，可点上方编号、左右按钮或按键盘 ← / → 切换。手机 WireGuard 点「＋ → 扫描二维码」，单条配置限一台设备同时使用。</small>
+        <div class="dialog-actions wg-actions">
+          <button id="wg-save-qr" type="button" class="button outlined" disabled>保存图片</button>
+          <button id="wg-copy" type="button" class="button outlined" disabled>复制配置</button>
+          <button id="wg-copy-raw" type="button" class="button outlined" disabled>复制原始链接</button>
+          <button id="wg-download" type="button" class="button primary" disabled>下载 .conf</button>
+          <button class="button" type="button" data-close>关闭</button>
+        </div>
+      </div>
+      <div id="wg-grid-view" class="form-grid wg-grid-view" hidden>
+        <div id="wg-gallery" class="wg-gallery"></div>
+        <p class="feedback" id="wg-grid-error" role="alert" hidden></p>
+        <div class="dialog-actions"><button class="button" type="button" data-close>关闭</button></div>
+      </div>
     </div>
+  </dialog>
+
+  <dialog id="relay-edit-dialog" class="wide-dialog" aria-labelledby="relay-edit-title">
+    <form id="relay-edit-form" class="form-grid" autocomplete="off">
+      <div class="dialog-heading"><h2 id="relay-edit-title">编辑中转订阅</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <div class="deployment-grid">
+        <label class="field">订阅名称<input name="name" maxlength="80" required></label>
+        <div class="field">
+          <div class="field-label-row">
+            <label for="relay-edit-minutes">有效期（分钟）</label>
+            <label class="checkbox-inline"><input id="relay-edit-never" type="checkbox"> 无限期</label>
+          </div>
+          <input id="relay-edit-minutes" name="minutes" type="number" step="1" min="1" max="10080" placeholder="保持原到期时间">
+        </div>
+      </div>
+      <fieldset class="relay-formats">
+        <div class="relay-formats-header"><legend>订阅类型</legend></div>
+        <div class="relay-format-options">
+          <label class="checkbox-pill"><input type="checkbox" name="editFormats" value="shadowrocket"><span>小火箭</span></label>
+          <label class="checkbox-pill"><input type="checkbox" name="editFormats" value="clash"><span>Clash</span></label>
+          <label class="checkbox-pill"><input type="checkbox" name="editFormats" value="v2rayn"><span>v2rayN</span></label>
+          <label class="checkbox-pill"><input type="checkbox" name="editFormats" value="wireguard" id="relay-edit-wg"><span>WireGuard</span></label>
+        </div>
+      </fieldset>
+      <label class="field">节点标签<input name="tags" placeholder="用逗号分隔，留空表示清空自定义标签" autocomplete="off"><small>修改名称时，节点池中默认的「旧名称-编号」节点会自动同步改名。</small></label>
+      <p class="feedback" data-error role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-close>取消</button><button type="submit" class="button primary">保存修改</button></div>
+    </form>
   </dialog>
 
   <dialog id="relay-dialog" class="wide-dialog" aria-labelledby="relay-title">
     <form id="relay-form" class="form-grid" autocomplete="off">
-      <div class="dialog-heading"><h2 id="relay-title">临时中转</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <div class="dialog-heading"><h2 id="relay-title">中转订阅</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
       <p class="muted" id="relay-status" role="status"></p>
       <div class="deployment-grid">
-        <label class="field">订阅名称<input name="name" value="临时中转" maxlength="80" required></label>
-        <label class="field">有效期（分钟）<input name="minutes" type="number" step="1" value="60" min="1" max="10080" required></label>
+        <label class="field">订阅名称<input name="name" value="中转订阅" maxlength="80" required></label>
+        <div class="field">
+          <div class="field-label-row">
+            <label for="relay-minutes">有效期（分钟）</label>
+            <label class="checkbox-inline"><input id="relay-never-expire" name="neverExpire" type="checkbox"> 无限期</label>
+          </div>
+          <input id="relay-minutes" name="minutes" type="number" step="1" value="60" min="1" max="10080" required>
+        </div>
       </div>
+      <fieldset class="relay-formats" id="relay-formats">
+        <div class="relay-formats-header">
+          <legend>订阅类型</legend>
+          <div class="relay-format-presets">
+            <button type="button" class="button compact" data-relay-preset="standard">仅普通三端</button>
+            <button type="button" class="button compact" data-relay-preset="wireguard">仅 WireGuard</button>
+            <button type="button" class="button compact" data-relay-preset="all">全选</button>
+          </div>
+        </div>
+        <div class="relay-format-options">
+          <label class="checkbox-pill"><input type="checkbox" name="formats" value="shadowrocket" checked><span>小火箭</span></label>
+          <label class="checkbox-pill"><input type="checkbox" name="formats" value="clash" checked><span>Clash</span></label>
+          <label class="checkbox-pill"><input type="checkbox" name="formats" value="v2rayn" checked><span>v2rayN</span></label>
+          <label class="checkbox-pill"><input type="checkbox" name="formats" value="wireguard" id="relay-format-wg" checked><span>WireGuard</span></label>
+        </div>
+      </fieldset>
       <label class="field">上游协议<select name="mode"><option value="auto">自动检测 · SOCKS5 / HTTP CONNECT</option><option value="socks5">SOCKS5</option><option value="http">HTTP CONNECT</option></select></label>
-      <label class="field">批量粘贴代理<textarea name="text" rows="5" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="账号:密码@主机:端口&#10;主机:端口:账号:密码"></textarea>
-        <small>两种格式可混用，每行一条，最多 12 条。检测通过的线路将合并到一份订阅，重复行自动跳过。上游认证使用明文协议。</small>
+      <label class="field">节点标签<input name="tags" placeholder="例如 福建莆田，住宅，独享" autocomplete="off"><small>用逗号分隔，可留空。这一批生成的节点进入节点池时都会带上这些标签。</small></label>
+      <label class="field">批量粘贴代理<textarea name="text" rows="5" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="账号:密码@主机:端口&#10;主机:端口:账号:密码&#10;主机:端口:账号:密码:https://自定义轮转链接"></textarea>
+        <small>支持混用，每行一条，最多 500 条；末尾可附加「:http(s)://轮转链接」显式指定该节点的 IP 轮转地址，留空则使用默认轮转接口。</small>
       </label>
       <div id="relay-result" class="import-result" hidden><strong id="relay-summary" role="status"></strong><ul id="relay-lines"></ul></div>
       <p class="feedback" data-error role="alert" hidden></p>
@@ -317,6 +497,40 @@ Content-Type: application/json
       <p class="feedback" data-error role="alert" hidden></p>
       <div id="import-result" class="import-result" hidden><strong id="import-result-summary" role="status"></strong><ul id="import-rejected"></ul></div>
       <div class="dialog-actions"><button class="button" type="button" data-close>关闭</button><button type="submit" class="button primary">导入</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="batch-tags-dialog" aria-labelledby="batch-tags-title">
+    <form id="batch-tags-form" class="form-grid" autocomplete="off">
+      <div class="dialog-heading"><h2 id="batch-tags-title">批量管理标签</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <p id="batch-tags-summary" class="muted"></p>
+      <label class="field">标签级别
+        <select name="level" id="batch-tags-level">
+          <option value="primary">一级标签（大分类）</option>
+          <option value="secondary">二级标签（具体备注）</option>
+        </select>
+      </label>
+      <label class="field">操作方式
+        <select name="mode" id="batch-tags-mode">
+          <option value="add">批量添加标签</option>
+          <option value="remove">批量移除标签</option>
+          <option value="rename">批量修改标签（旧 → 新）</option>
+          <option value="replace">替换为指定标签（覆盖原有）</option>
+        </select>
+      </label>
+      <div id="batch-tags-list-wrap" class="form-grid">
+        <label class="field">标签内容<input id="batch-tags-input" name="tags" placeholder="用逗号分隔，例如 福建组，住宅"><small id="batch-tags-help">将追加到所选节点的现有标签中。</small></label>
+        <div id="batch-tags-existing-wrap" hidden>
+          <small class="muted">点选已有标签快速填入：</small>
+          <div id="batch-tags-chips" class="tag-list batch-tags-chips"></div>
+        </div>
+      </div>
+      <div id="batch-tags-rename-wrap" class="deployment-grid" hidden>
+        <label class="field">原标签<select id="batch-tags-from" name="from"></select></label>
+        <label class="field">修改为<input id="batch-tags-to" name="to" maxlength="48" placeholder="输入新标签名"></label>
+      </div>
+      <p class="feedback" data-error role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-close>取消</button><button type="submit" class="button primary">应用</button></div>
     </form>
   </dialog>
 
@@ -369,11 +583,60 @@ Content-Type: application/json
     </form>
   </dialog>
 
+  <dialog id="node-qr-dialog" aria-labelledby="node-qr-title">
+    <div class="form-grid">
+      <div class="dialog-heading">
+        <div class="node-qr-head-left">
+          <select id="node-qr-type" class="node-qr-type-select" aria-label="选择二维码类型">
+            <option value="wireguard">WireGuard 二维码</option>
+            <option value="link">节点分享链接二维码</option>
+          </select>
+          <h2 id="node-qr-title" hidden>节点二维码</h2>
+        </div>
+        <button class="icon-button" type="button" data-close aria-label="关闭">×</button>
+      </div>
+      <p class="muted" id="node-qr-meta"></p>
+      <div class="wg-stage">
+        <button id="node-qr-prev" type="button" class="button wg-nav-btn" aria-label="上一个节点">‹</button>
+        <figure class="wg-figure">
+          <div class="wg-qr-box">
+            <img id="node-qr-img" class="enrollment-qr" width="280" height="280" alt="节点二维码" hidden>
+            <span id="node-qr-loading" class="muted" hidden>正在生成二维码…</span>
+          </div>
+          <figcaption id="node-qr-caption" class="wg-caption"></figcaption>
+        </figure>
+        <button id="node-qr-next" type="button" class="button wg-nav-btn" aria-label="下一个节点">›</button>
+      </div>
+      <p class="feedback" id="node-qr-error" role="alert" hidden></p>
+      <div class="dialog-actions wg-actions">
+        <button id="node-qr-save" type="button" class="button outlined" disabled>保存图片</button>
+        <button id="node-qr-download" type="button" class="button outlined" hidden disabled>下载 .conf</button>
+        <button id="node-qr-copy" type="button" class="button primary" disabled>复制配置</button>
+        <button id="node-qr-copy-raw" type="button" class="button outlined" hidden disabled>复制原始链接</button>
+        <button class="button" type="button" data-close>关闭</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="node-dialog" aria-labelledby="node-edit-title">
     <form id="node-form" class="form-grid">
       <div class="dialog-heading"><h2 id="node-edit-title">编辑节点</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
       <label class="field">节点名称<input name="name" required></label>
-      <label class="field">标签<input name="tags" placeholder="用逗号分隔"></label>
+      <label class="field">一级标签（大分类）<input name="tags" placeholder="用逗号分隔，例如 啊键，剑兴"></label>
+      <label class="field">二级标签（备注）<input name="subTags" placeholder="用逗号分隔，例如 m535，729"></label>
+      <label class="field" id="node-rotate-url-field" hidden>自定义轮转链接<input name="rotateUrl" type="url" placeholder="https://...（留空则使用默认轮转接口）" autocomplete="off"><small>填写后，点击「轮转」将直接 GET 此链接切换 IP；留空恢复默认接口。</small></label>
+      <p class="feedback" data-error role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-close>取消</button><button type="submit" class="button primary">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="sub-admin-dialog" aria-labelledby="sub-admin-edit-title" class="wide-dialog">
+    <form id="sub-admin-form" class="form-grid" autocomplete="off">
+      <div class="dialog-heading"><h2 id="sub-admin-edit-title">新建子管理页</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></div>
+      <label class="field">页面名称<input name="name" placeholder="例如 福建组 / 业务A组" maxlength="80" required></label>
+      <label class="field">访问密码<input id="sub-admin-password" name="password" type="password" autocomplete="new-password" minlength="4" maxlength="72" placeholder="设置 4–72 位访问密码" required><small id="sub-admin-password-help">访问者输入此密码后，只能看到所选标签下的节点。</small></label>
+      <fieldset class="picker"><legend>选择可见标签（可多选）</legend><div id="sub-admin-tag-picker" class="picker-items tag-picker"></div></fieldset>
+      <p id="sub-admin-preview" class="muted" aria-live="polite"></p>
       <p class="feedback" data-error role="alert" hidden></p>
       <div class="dialog-actions"><button class="button" type="button" data-close>取消</button><button type="submit" class="button primary">保存</button></div>
     </form>

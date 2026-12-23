@@ -151,9 +151,12 @@ func (a *app) registerNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		NodeID string          `json:"nodeId"`
-		URI    string          `json:"uri"`
-		Tags   json.RawMessage `json:"tags"`
+		NodeID    string          `json:"nodeId"`
+		URI       string          `json:"uri"`
+		Tags      json.RawMessage `json:"tags"`
+		ChainID   string          `json:"chainId"`
+		ChainRole string          `json:"chainRole"`
+		CertPEM   string          `json:"certPem"`
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -165,6 +168,11 @@ func (a *app) registerNode(w http.ResponseWriter, r *http.Request) {
 	profile, err := node.Parse(body.URI)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "节点链接无效或协议不受支持")
+		return
+	}
+	chainSpec, err := parseChainRegistration(body.ChainID, body.ChainRole, body.CertPEM, profile)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var tags *string
@@ -182,7 +190,8 @@ func (a *app) registerNode(w http.ResponseWriter, r *http.Request) {
 		encoded := encodeTags(cleaned)
 		tags = &encoded
 	}
-	id, created, err := a.store.saveRegistration(ctx, digest, body.NodeID, profile, tags, a.now())
+	syncURL := a.publicURL + "/api/nodes/chain-sync"
+	id, created, chainReply, err := a.store.saveRegistration(ctx, digest, body.NodeID, profile, tags, chainSpec, syncURL, a.now())
 	if err != nil {
 		writeRegistrationError(w, err)
 		return
@@ -192,20 +201,21 @@ func (a *app) registerNode(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, struct {
-		ID     int64  `json:"id"`
-		NodeID string `json:"nodeId"`
-	}{id, body.NodeID})
+		ID     int64                   `json:"id"`
+		NodeID string                  `json:"nodeId"`
+		Chain  *chainRegistrationReply `json:"chain,omitempty"`
+	}{id, body.NodeID, chainReply})
 }
 
-func (s *store) saveRegistration(ctx context.Context, digest, externalID string, profile node.Profile, tags *string, now time.Time) (int64, bool, error) {
+func (s *store) saveRegistration(ctx context.Context, digest, externalID string, profile node.Profile, tags *string, chainSpec *chainRegistrationSpec, syncURL string, now time.Time) (int64, bool, *chainRegistrationReply, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	defer tx.Rollback()
 	// The token can expire or be rotated while the request body is being read.
 	if err := checkRegistrationToken(ctx, tx, digest, now); err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	var id int64
 	var oldURI, oldTags string
@@ -215,42 +225,50 @@ func (s *store) saveRegistration(ctx context.Context, digest, externalID string,
 	if errors.Is(err, sql.ErrNoRows) {
 		id, created, err := attachRegistration(ctx, tx, externalID, profile, tags)
 		if err != nil {
-			return 0, false, err
+			return 0, false, nil, err
 		}
-		return id, created, tx.Commit()
+		chainReply, err := saveNodeChainTx(ctx, tx, id, chainSpec, syncURL)
+		if err != nil {
+			return 0, false, nil, err
+		}
+		return id, created, chainReply, tx.Commit()
 	}
 	if err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	if profile.URI != oldURI {
 		var conflict bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM nodes WHERE uri=? AND id<>?)", profile.URI, id).Scan(&conflict); err != nil {
-			return 0, false, err
+			return 0, false, nil, err
 		}
 		if conflict {
-			return 0, false, errRegistrationConflict
+			return 0, false, nil, errRegistrationConflict
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET scheme=?,server=?,port=?,uri=?,tags=COALESCE(?,tags) WHERE id=?",
 			profile.Scheme, profile.Server, profile.Port, profile.URI, tags, id); err != nil {
-			return 0, false, err
+			return 0, false, nil, err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM node_health WHERE node_id=?", id); err != nil {
-			return 0, false, err
+			return 0, false, nil, err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM node_networks WHERE node_id=?", id); err != nil {
-			return 0, false, err
+			return 0, false, nil, err
 		}
 	} else if tags != nil && *tags != oldTags {
 		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET tags=? WHERE id=?", *tags, id); err != nil {
-			return 0, false, err
+			return 0, false, nil, err
 		}
 	}
 	if tags != nil {
 		if err := clearNodeAutoTags(ctx, tx, id); err != nil {
-			return 0, false, err
+			return 0, false, nil, err
 		}
 	}
-	return id, false, tx.Commit()
+	chainReply, err := saveNodeChainTx(ctx, tx, id, chainSpec, syncURL)
+	if err != nil {
+		return 0, false, nil, err
+	}
+	return id, false, chainReply, tx.Commit()
 }
 
 func attachRegistration(ctx context.Context, tx *sql.Tx, externalID string, profile node.Profile, tags *string) (int64, bool, error) {

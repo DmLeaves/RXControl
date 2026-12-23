@@ -47,7 +47,7 @@ func run() error {
 	if addr := os.Getenv("RXCONTROL_RELAY_ADDR"); addr != "" {
 		relay, err := startRelay(store, dataDir, addr)
 		if err != nil {
-			return fmt.Errorf("启动临时中转失败: %w", err)
+			return fmt.Errorf("启动中转订阅失败: %w", err)
 		}
 		app.relay = relay
 		defer relay.close()
@@ -69,15 +69,21 @@ func run() error {
 		defer close(monitorDone)
 		app.runHealthMonitor(monitorContext)
 	}()
+	exitIPDone := make(chan struct{})
+	go func() {
+		defer close(exitIPDone)
+		app.runExitIPMonitor(monitorContext)
+	}()
 	defer func() {
 		stopMonitor()
 		<-monitorDone
+		<-exitIPDone
 		<-cleanupDone
 	}()
 	server := &http.Server{
 		Addr: addr, Handler: app.routes(),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
-		WriteTimeout: 45 * time.Second, IdleTimeout: 45 * time.Second,
+		WriteTimeout: 180 * time.Second, IdleTimeout: 45 * time.Second,
 		MaxHeaderBytes: 32 << 10,
 	}
 	log.Printf("RXControl 正在监听 %s", addr)
