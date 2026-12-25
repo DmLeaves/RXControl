@@ -423,7 +423,7 @@ function populateChainTargetSelect() {
 }
 
 function openAppendChainRelay(chainId) {
-  location.hash = "settings";
+  location.hash = "node-settings";
   renderPage();
   populateChainTargetSelect();
   deploymentForm.elements.chained.checked = true;
