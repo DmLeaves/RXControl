@@ -90,7 +90,7 @@ func (r *relayService) startWireGuard(s *store, dir, addr string) error {
 	if err != nil {
 		return err
 	}
-	w := &wgService{relay: r, endpoint: addr, publicKey: base64.StdEncoding.EncodeToString(pub), byIP: make(map[netip.Addr]*wgPeer), peers: make(map[int64]*wgPeer), dnsSlots: make(chan struct{}, 512)}
+	w := &wgService{relay: r, endpoint: addr, publicKey: base64.StdEncoding.EncodeToString(pub), byIP: make(map[netip.Addr]*wgPeer), peers: make(map[int64]*wgPeer), dnsSlots: make(chan struct{}, 2048)}
 	link, err := w.newLink()
 	if err != nil {
 		return err

@@ -105,9 +105,9 @@ func startRelay(s *store, dir, addr string) (*relayService, error) {
 	r.core, err = server.NewServer(&server.Config{
 		Conn: conn, TLSConfig: server.TLSConfig{Certificates: []tls.Certificate{cert}},
 		QUICConfig: server.QUICConfig{
-			InitialStreamReceiveWindow: 256 << 10, MaxStreamReceiveWindow: 1 << 20,
-			InitialConnectionReceiveWindow: 512 << 10, MaxConnectionReceiveWindow: 4 << 20,
-			MaxIncomingStreams: 128,
+			InitialStreamReceiveWindow: 1 << 20, MaxStreamReceiveWindow: 4 << 20,
+			InitialConnectionReceiveWindow: 2 << 20, MaxConnectionReceiveWindow: 16 << 20,
+			MaxIncomingStreams: 1024,
 		},
 		DisableUDP: true, Authenticator: r, Outbound: r,
 	})

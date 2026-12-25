@@ -42,7 +42,7 @@ func (w *wgService) newLink() (*wgLink, error) {
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
-	link := &wgLink{stack: s, ep: channel.New(4096, 1280, ""), events: make(chan tun.Event)}
+	link := &wgLink{stack: s, ep: channel.New(16384, 1280, ""), events: make(chan tun.Event)}
 	dnsAddr := tcpip.AddrFrom4([4]byte{10, 0, 0, 1})
 	proto := tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: dnsAddr.WithPrefix()}
 	if s.CreateNIC(1, link.ep) != nil || s.SetPromiscuousMode(1, true) != nil || s.SetSpoofing(1, true) != nil || s.AddProtocolAddress(1, proto, stack.AddressProperties{}) != nil {
@@ -51,7 +51,7 @@ func (w *wgService) newLink() (*wgLink, error) {
 	}
 	s.AddRoute(tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: 1})
 	s.AddRoute(tcpip.Route{Destination: header.IPv6EmptySubnet, NIC: 1})
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s, 0, 2048, w.forwardTCP).HandlePacket)
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s, 0, 8192, w.forwardTCP).HandlePacket)
 	dns, err := gonet.DialUDP(s, &tcpip.FullAddress{NIC: 1, Addr: dnsAddr, Port: 53}, nil, ipv4.ProtocolNumber)
 	if err != nil {
 		link.Close()
@@ -158,7 +158,7 @@ func (w *wgService) forwardTCP(req *tcp.ForwarderRequest) {
 
 // Use a separate connection pool per peer so DNS cannot exit via another route.
 func (w *wgService) dnsClient(route activeRoute) *http.Client {
-	tr := &http.Transport{MaxConnsPerHost: 16, MaxIdleConns: 16, IdleConnTimeout: 60 * time.Second,
+	tr := &http.Transport{MaxConnsPerHost: 32, MaxIdleConns: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second,
 		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 			return w.relay.TCP(&server.RequestInfo{AuthID: route.Key}, "1.1.1.1:443")
 		},
