@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/DmLeaves/RXControl/internal/node"
@@ -34,11 +35,18 @@ type wgService struct {
 	dnsSlots            chan struct{}
 }
 
+type wgDNSCacheEntry struct {
+	resp    []byte
+	expires time.Time
+}
+
 type wgPeer struct {
 	route      activeRoute
 	publicKey  []byte
 	ipv4, ipv6 netip.Addr
 	dns        *http.Client
+	dnsMu      sync.Mutex
+	dnsCache   map[string]wgDNSCacheEntry
 }
 
 func newWGKey() ([]byte, error) {
@@ -82,7 +90,7 @@ func (r *relayService) startWireGuard(s *store, dir, addr string) error {
 	if err != nil {
 		return err
 	}
-	w := &wgService{relay: r, endpoint: addr, publicKey: base64.StdEncoding.EncodeToString(pub), byIP: make(map[netip.Addr]*wgPeer), peers: make(map[int64]*wgPeer), dnsSlots: make(chan struct{}, 32)}
+	w := &wgService{relay: r, endpoint: addr, publicKey: base64.StdEncoding.EncodeToString(pub), byIP: make(map[netip.Addr]*wgPeer), peers: make(map[int64]*wgPeer), dnsSlots: make(chan struct{}, 512)}
 	link, err := w.newLink()
 	if err != nil {
 		return err
@@ -148,7 +156,7 @@ func (w *wgService) add(id int64, raw []byte, route activeRoute) (*wgPeer, error
 	// Never recycle tunnel addresses, even after a batch expires.
 	n := id + 1
 	ip4 := [4]byte{10, byte(n >> 16), byte(n >> 8), byte(n)}
-	p := &wgPeer{route: route, publicKey: pub, ipv4: netip.AddrFrom4(ip4), ipv6: netip.AddrFrom16([16]byte{0xfd, 0x8a, 0x60, 0x21, 12: 10, 13: ip4[1], 14: ip4[2], 15: ip4[3]})}
+	p := &wgPeer{route: route, publicKey: pub, ipv4: netip.AddrFrom4(ip4), ipv6: netip.AddrFrom16([16]byte{0xfd, 0x8a, 0x60, 0x21, 12: 10, 13: ip4[1], 14: ip4[2], 15: ip4[3]}), dnsCache: make(map[string]wgDNSCacheEntry)}
 	p.dns = w.dnsClient(route)
 	if err := w.device.IpcSet(fmt.Sprintf("public_key=%x\nallowed_ip=%s/32\nallowed_ip=%s/128\n", pub, p.ipv4, p.ipv6)); err != nil {
 		return nil, errors.New("WireGuard 添加线路失败")

@@ -359,15 +359,36 @@ func (a *app) portalCheckNodesExitIPs(w http.ResponseWriter, r *http.Request, re
 	writeJSON(w, 200, map[string]int{"checked": checked, "failed": failed})
 }
 
+func (a *app) probeMissingExitIPs(ctx context.Context) {
+	rows, err := a.store.db.QueryContext(ctx, `
+		SELECT rn.node_id FROM relay_nodes rn
+		LEFT JOIN node_exit_ips e ON e.node_id = rn.node_id
+		WHERE COALESCE(e.exit_ip, '') = ''`)
+	if err != nil {
+		return
+	}
+	var missing []int64
+	for rows.Next() {
+		var nid int64
+		if rows.Scan(&nid) == nil {
+			missing = append(missing, nid)
+		}
+	}
+	rows.Close()
+	if len(missing) > 0 {
+		a.probeRelayNodesExitIPs(ctx, missing)
+	}
+}
+
 func (a *app) runExitIPMonitor(ctx context.Context) {
-	// Initial quick probe for relay nodes shortly after startup.
+	// On startup, only probe relay nodes that have no recorded exit IP yet to avoid hammering upstream pools.
 	select {
 	case <-time.After(3 * time.Second):
-		a.probeRelayNodesExitIPs(ctx, nil)
+		a.probeMissingExitIPs(ctx)
 	case <-ctx.Done():
 		return
 	}
-	tick := time.NewTicker(10 * time.Minute)
+	tick := time.NewTicker(60 * time.Minute)
 	defer tick.Stop()
 	for {
 		select {
