@@ -240,10 +240,21 @@ Content-Type: application/json
                 <label class="chain-deploy-toggle">
                   <input id="deployment-chained" name="chained" type="checkbox">
                   <span class="chain-deploy-toggle-text">
-                    <strong>链式代理部署（生成中间节点 + 落地节点命令）</strong>
-                    <small>勾选后同时生成中间节点与落地节点两条部署命令；执行先后顺序不限，两端各自向 RXControl 注册节点后自动完成链式配对并以链式代理呈现。</small>
+                    <strong>链式代理部署（中间节点 + 落地节点 / 多入口追加）</strong>
+                    <small>支持新建双节点链式代理，或为已有的链式落地节点追加更多中间入口节点，所有入口会自动加密转发至同一落地出口。</small>
                   </span>
                 </label>
+                <div id="deployment-chain-mode-box" class="deployment-grid" hidden>
+                  <label class="field">链式模式
+                    <select id="deployment-chain-mode" name="chainMode">
+                      <option value="new">新建链式代理（中间节点 + 落地节点）</option>
+                      <option value="append-relay">为已有落地追加新入口（仅生成中间节点）</option>
+                    </select>
+                  </label>
+                  <label class="field" id="deployment-chain-target-wrap" hidden>目标链式落地
+                    <select id="deployment-chain-target" name="existingChainId"></select>
+                  </label>
+                </div>
                 <div id="deployment-relay-header" class="chain-stage-header" hidden>
                   <span class="pill chain-relay-pill">⛓ 中间节点（前置入口）</span>
                   <small class="muted">客户端连接此入口，流量将自动加密转发至配对的落地节点</small>

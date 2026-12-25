@@ -123,10 +123,10 @@ func openStore(path string) (*store, error) {
 			chain_id TEXT NOT NULL,
 			role TEXT NOT NULL CHECK(role IN ('relay', 'exit')),
 			cert_pem TEXT NOT NULL DEFAULT '',
-			sync_token_hash TEXT NOT NULL DEFAULT '',
-			UNIQUE(chain_id, role)
+			sync_token_hash TEXT NOT NULL DEFAULT ''
 		);
 		CREATE INDEX IF NOT EXISTS node_chains_chain_id ON node_chains(chain_id);
+		CREATE UNIQUE INDEX IF NOT EXISTS node_chains_single_exit ON node_chains(chain_id) WHERE role = 'exit';
 		CREATE TABLE IF NOT EXISTS node_registration_policy (
 			id INTEGER PRIMARY KEY CHECK(id=1), token_hash TEXT NOT NULL DEFAULT ''
 		);
@@ -206,6 +206,10 @@ func openStore(path string) (*store, error) {
 		return nil, err
 	}
 	if err := s.migrateUnifiedNodeSubTags(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.migrateNodeChainsMultiRelay(context.Background()); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -827,4 +831,41 @@ func (s *store) batchUpdateNodeSubTags(ctx context.Context, ids []int64, mode st
 		return 0, err
 	}
 	return updated, nil
+}
+
+func (s *store) migrateNodeChainsMultiRelay(ctx context.Context) error {
+	var done int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE name='node_chains_multi_relay_v1'").Scan(&done); err == nil && done > 0 {
+		return nil
+	}
+	var tableSQL string
+	_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(sql, '') FROM sqlite_master WHERE type='table' AND name='node_chains'").Scan(&tableSQL)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if strings.Contains(strings.ToUpper(tableSQL), "UNIQUE") {
+		if _, err := tx.ExecContext(ctx, `
+			CREATE TABLE node_chains_new (
+				node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+				chain_id TEXT NOT NULL,
+				role TEXT NOT NULL CHECK(role IN ('relay', 'exit')),
+				cert_pem TEXT NOT NULL DEFAULT '',
+				sync_token_hash TEXT NOT NULL DEFAULT ''
+			);
+			INSERT INTO node_chains_new(node_id, chain_id, role, cert_pem, sync_token_hash)
+			SELECT node_id, chain_id, role, cert_pem, sync_token_hash FROM node_chains;
+			DROP TABLE node_chains;
+			ALTER TABLE node_chains_new RENAME TO node_chains;
+			CREATE INDEX IF NOT EXISTS node_chains_chain_id ON node_chains(chain_id);
+			CREATE UNIQUE INDEX IF NOT EXISTS node_chains_single_exit ON node_chains(chain_id) WHERE role = 'exit';
+		`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO schema_migrations(name) VALUES('node_chains_multi_relay_v1')"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

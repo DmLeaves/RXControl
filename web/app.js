@@ -398,19 +398,60 @@ function syncProtocolSNIAndCert(protocolSelect, sniInput, randomBtn, certFieldse
   certFieldset.disabled = !needsCert;
 }
 
+function populateChainTargetSelect() {
+  const select = byId("deployment-chain-target");
+  if (!select) return;
+  const prev = select.value;
+  const chains = new Map();
+  for (const n of state.nodes) {
+    if (!n.chain?.chainId) continue;
+    const cid = n.chain.chainId;
+    if (!chains.has(cid) || n.chain.role === "exit") {
+      chains.set(cid, n);
+    }
+  }
+  const options = [...chains.entries()].map(([cid, n]) => {
+    const label = n.chain.role === "exit"
+      ? `${n.name} (${displayServer(n)} · ${cid})`
+      : `${n.name} 所在链 (${cid})`;
+    return new Option(label, cid);
+  });
+  select.replaceChildren(
+    ...(options.length ? options : [new Option("暂无已登记的链式节点", "")]),
+  );
+  if (prev && chains.has(prev)) select.value = prev;
+}
+
+function openAppendChainRelay(chainId) {
+  location.hash = "settings";
+  renderPage();
+  populateChainTargetSelect();
+  deploymentForm.elements.chained.checked = true;
+  byId("deployment-chain-mode").value = "append-relay";
+  if (chainId) byId("deployment-chain-target").value = chainId;
+  clearDeploymentResult();
+  renderDeploymentFields();
+  byId("deployment-title").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
 function renderDeploymentFields() {
   const formDisabled = deploymentBusy || !nodeSettings?.registrationURL;
   byId("deployment-controls").disabled = formDisabled;
   const { chained, protocol, sni, exitProtocol, exitSni } = deploymentForm.elements;
   const isChained = !!chained?.checked;
+  const chainMode = byId("deployment-chain-mode")?.value || "new";
+  const isAppendRelay = isChained && chainMode === "append-relay";
+  const showExit = isChained && !isAppendRelay;
+  byId("deployment-chain-mode-box").hidden = !isChained;
+  byId("deployment-chain-target-wrap").hidden = !isAppendRelay;
   byId("deployment-relay-header").hidden = !isChained;
   byId("deployment-more-summary").textContent = isChained ? "中间节点更多选项" : "更多选项";
-  byId("deployment-submit").textContent = isChained ? "生成链式部署命令" : "生成命令";
+  byId("deployment-submit").textContent = isAppendRelay ? "生成追加入口命令" : (isChained ? "生成链式部署命令" : "生成命令");
   const exitSection = byId("deployment-exit-section");
-  exitSection.hidden = !isChained;
-  exitSection.disabled = formDisabled || !isChained;
+  exitSection.hidden = !showExit;
+  exitSection.disabled = formDisabled || !showExit;
   syncProtocolSNIAndCert(protocol, sni, randomDeploymentSNI, byId("deployment-certificates"), !formDisabled);
-  syncProtocolSNIAndCert(exitProtocol, exitSni, randomDeploymentExitSNI, byId("deployment-exit-certificates"), !formDisabled && isChained);
+  syncProtocolSNIAndCert(exitProtocol, exitSni, randomDeploymentExitSNI, byId("deployment-exit-certificates"), !formDisabled && showExit);
 }
 
 function bashArgument(value) {
@@ -695,10 +736,10 @@ function groupChainedNodes(list) {
     if (!node.chain?.chainId) continue;
     let entry = byChain.get(node.chain.chainId);
     if (!entry) {
-      entry = { relay: null, exit: null };
+      entry = { relays: [], exit: null };
       byChain.set(node.chain.chainId, entry);
     }
-    if (node.chain.role === "relay") entry.relay = node;
+    if (node.chain.role === "relay") entry.relays.push(node);
     else if (node.chain.role === "exit") entry.exit = node;
   }
   if (!byChain.size) return list;
@@ -708,11 +749,16 @@ function groupChainedNodes(list) {
     if (emitted.has(node.id)) continue;
     const cid = node.chain?.chainId;
     if (cid) {
-      const pair = byChain.get(cid);
-      if (pair?.relay && pair?.exit) {
-        emitted.add(pair.relay.id);
-        emitted.add(pair.exit.id);
-        ordered.push(pair.relay, pair.exit);
+      const group = byChain.get(cid);
+      if (group && (group.relays.length > 0 && group.exit || group.relays.length > 1)) {
+        for (const r of group.relays) {
+          emitted.add(r.id);
+          ordered.push(r);
+        }
+        if (group.exit) {
+          emitted.add(group.exit.id);
+          ordered.push(group.exit);
+        }
         continue;
       }
     }
@@ -853,28 +899,35 @@ function nodeChainTopology(node, byID) {
     return element("div", "chain-topology unpaired", `⏳ 链式代理待配对 · 等待${waitingFor}执行部署命令`);
   }
   const box = element("div", "chain-topology");
-  const peer = ch.peerId ? byID.get(ch.peerId) : null;
-  const peerHealth = peer?.health?.status;
-  const dot = element("span", `chain-peer-dot${peerHealth === "online" ? " online" : peerHealth === "offline" ? " offline" : ""}`);
-  dot.title = peerHealth === "online" ? "对端在线" : peerHealth === "offline" ? "对端离线" : "对端状态待检查";
-  const peerServer = ch.peerServer && ch.peerPort
-    ? ` (${ch.peerServer.includes(":") && !ch.peerServer.startsWith("[") ? `[${ch.peerServer}]` : ch.peerServer}:${ch.peerPort})`
-    : "";
+  const peers = ch.peers?.length
+    ? ch.peers
+    : (ch.peerId ? [{ id: ch.peerId, name: ch.peerName, server: ch.peerServer, port: ch.peerPort }] : []);
+  const makePeerFragments = (prefix) => {
+    const out = [];
+    peers.forEach((p, idx) => {
+      if (idx > 0) out.push(element("span", "muted", "、"));
+      const peerNode = p.id ? byID.get(p.id) : null;
+      const peerHealth = peerNode?.health?.status;
+      const dot = element("span", `chain-peer-dot${peerHealth === "online" ? " online" : peerHealth === "offline" ? " offline" : ""}`);
+      dot.title = peerHealth === "online" ? "对端在线" : peerHealth === "offline" ? "对端离线" : "对端状态待检查";
+      const addr = p.server && p.port
+        ? ` (${p.server.includes(":") && !p.server.startsWith("[") ? `[${p.server}]` : p.server}:${p.port})`
+        : "";
+      out.push(dot, element("span", "chain-route-peer", `${idx === 0 ? prefix : ""}${p.name || `#${p.id}`}`), element("span", "muted", addr));
+    });
+    return out;
+  };
   if (ch.role === "relay") {
     box.append(
       element("span", "", "客户端"),
       element("span", "chain-route-arrow", "➔"),
       element("span", "", "当前入口"),
       element("span", "chain-route-arrow", "➔"),
-      dot,
-      element("span", "chain-route-peer", `落地：${ch.peerName || `#${ch.peerId}`}`),
-      element("span", "muted", peerServer),
+      ...makePeerFragments("落地："),
     );
   } else {
     box.append(
-      dot,
-      element("span", "chain-route-peer", `入口：${ch.peerName || `#${ch.peerId}`}`),
-      element("span", "muted", peerServer),
+      ...makePeerFragments(peers.length > 1 ? `入口 (${peers.length})：` : "入口："),
       element("span", "chain-route-arrow", "➔"),
       element("span", "", "当前落地出口"),
     );
@@ -909,9 +962,10 @@ function renderNodeTable() {
       row.classList.add("chain-row", node.chain.role === "relay" ? "chain-row-relay" : "chain-row-exit");
       const prev = nodes[idx - 1];
       const next = nodes[idx + 1];
-      if (node.chain.role === "relay" && next?.chain?.chainId === node.chain.chainId && next.chain.role === "exit") {
+      if (next?.chain?.chainId === node.chain.chainId) {
         row.classList.add("chain-pair-top");
-      } else if (node.chain.role === "exit" && prev?.chain?.chainId === node.chain.chainId && prev.chain.role === "relay") {
+      }
+      if (prev?.chain?.chainId === node.chain.chainId) {
         row.classList.add("chain-pair-bottom");
       }
     }
@@ -985,6 +1039,9 @@ function renderNodeTable() {
         }
       });
       actionsList.append(rotateBtn);
+    }
+    if (node.chain?.chainId) {
+      actionsList.append(button("+ 入口", "compact outlined", () => openAppendChainRelay(node.chain.chainId)));
     }
     actionsList.append(
       button("编辑", "compact", () => openNodeEditor(node)),
@@ -1211,6 +1268,7 @@ function render() {
     byId(status + "-count").textContent = state.nodes.filter(node => (node.health?.status || "pending") === status).length;
   }
   renderNodeTable();
+  populateChainTargetSelect();
   renderSubscriptionList();
   renderSubAdminList();
 }
@@ -1801,9 +1859,41 @@ deploymentForm.addEventListener("submit", async event => {
   const generation = deploymentGeneration;
   const data = new FormData(deploymentForm);
   const isChained = !!deploymentForm.elements.chained?.checked;
+  const chainMode = byId("deployment-chain-mode")?.value || "new";
+  const isAppendRelay = isChained && chainMode === "append-relay";
   try {
-    const chainId = isChained ? generateChainID() : "";
-    const built = isChained ? chainDeploymentCommands(data, chainId) : { singleCommand: deploymentCommand(data) };
+    let chainId = "";
+    let built;
+    if (isAppendRelay) {
+      chainId = (data.get("existingChainId") || "").trim();
+      if (!chainId) throw new Error("请先选择一个已有的链式落地节点。");
+      const endpointHref = validatedRegistrationEndpoint();
+      const value = key => (data.get(key) || "").trim();
+      const port = key => value(key) ? String(Number(value(key))) : "";
+      built = {
+        singleCommand: buildInstallCommand(endpointHref, {
+          labelPrefix: "中间节点：",
+          protocol: value("protocol"),
+          start: value("start"),
+          sni: value("sni"),
+          host: value("host"),
+          port: port("port"),
+          publicPort: port("publicPort"),
+          cert: value("cert"),
+          key: value("key"),
+          name: value("name"),
+          nodeId: value("nodeId"),
+          tags: readTags(value("tags")),
+          chainId,
+          chainRole: "relay",
+        }),
+      };
+    } else if (isChained) {
+      chainId = generateChainID();
+      built = chainDeploymentCommands(data, chainId);
+    } else {
+      built = { singleCommand: deploymentCommand(data) };
+    }
     deploymentBusy = true;
     renderDeploymentFields();
     const { token, expiresAt } = await request("/node-settings/deployment-token", "POST", {});
@@ -1812,7 +1902,7 @@ deploymentForm.addEventListener("submit", async event => {
     const expires = new Date(expiresAt);
     if (Number.isNaN(expires.getTime())) throw new Error("无法读取登记令牌的有效期。");
     const tokenPrefix = `RXCONTROL_TOKEN=${bashArgument(token)} `;
-    if (isChained) {
+    if (isChained && !isAppendRelay) {
       byId("deployment-relay-command").value = tokenPrefix + built.relayCommand;
       byId("deployment-exit-command").value = tokenPrefix + built.exitCommand;
       byId("deployment-chain-expiry").textContent =
@@ -1820,7 +1910,9 @@ deploymentForm.addEventListener("submit", async event => {
       byId("deployment-chain-result").hidden = false;
     } else {
       byId("deployment-command").value = tokenPrefix + built.singleCommand;
-      byId("deployment-expiry").textContent = `登记令牌有效至 ${expires.toLocaleString("zh-CN")}`;
+      byId("deployment-expiry").textContent = isAppendRelay
+        ? `追加新入口到链 ${chainId} · 在新入口服务器执行后将自动接入同一落地出口 · 登记令牌有效至 ${expires.toLocaleString("zh-CN")}`
+        : `登记令牌有效至 ${expires.toLocaleString("zh-CN")}`;
       byId("deployment-result").hidden = false;
     }
   } catch (error) {

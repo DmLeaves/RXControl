@@ -227,3 +227,103 @@ func TestChainedProxyRegistrationOrderIndependent(t *testing.T) {
 		}
 	}
 }
+
+func TestChainMultiRelaySingleExit(t *testing.T) {
+	f := startTestApp(t)
+	f.enroll()
+	var deploy struct {
+		Token string `json:"token"`
+	}
+	f.call("POST", "/api/node-settings/deployment-token", nil, http.StatusCreated, &deploy)
+	token := deploy.Token
+	certPEM, pin := makeSelfSignedExitCert(t)
+	chainID := "ch_multi_entry_01"
+
+	// 1. Register exit (landing) node
+	exitReg := postChainRegistration(f, token, map[string]any{
+		"nodeId":    "rxui-multi-exit",
+		"uri":       fmt.Sprintf("hysteria2://exit-pass@203.0.113.88:24743/?sni=tls&insecure=1&pinSHA256=%s#US-Landing", pin),
+		"chainId":   chainID,
+		"chainRole": "exit",
+		"certPem":   certPEM,
+	}, http.StatusCreated)
+	if exitReg.Chain == nil || exitReg.Chain.Paired {
+		t.Fatalf("expected exit initially unpaired, got %+v", exitReg.Chain)
+	}
+
+	// 2. Register first relay (entry #1)
+	relay1 := postChainRegistration(f, token, map[string]any{
+		"nodeId":    "rxui-multi-relay-1",
+		"uri":       fmt.Sprintf("hysteria2://r1-pass@198.51.100.11:46928/?sni=tls&insecure=1&pinSHA256=%s#Entry-1", pin),
+		"chainId":   chainID,
+		"chainRole": "relay",
+	}, http.StatusCreated)
+	if relay1.Chain == nil || !relay1.Chain.Paired || relay1.Chain.SyncToken == "" || relay1.Chain.Outbound == nil {
+		t.Fatalf("expected relay1 paired with exit, got %+v", relay1.Chain)
+	}
+
+	// 3. Register second relay (entry #2) with the SAME chainId — must NOT overwrite relay1!
+	relay2 := postChainRegistration(f, token, map[string]any{
+		"nodeId":    "rxui-multi-relay-2",
+		"uri":       fmt.Sprintf("hysteria2://r2-pass@198.51.100.22:46929/?sni=tls&insecure=1&pinSHA256=%s#Entry-2", pin),
+		"chainId":   chainID,
+		"chainRole": "relay",
+	}, http.StatusCreated)
+	if relay2.Chain == nil || !relay2.Chain.Paired || relay2.Chain.SyncToken == "" || relay2.Chain.Outbound == nil {
+		t.Fatalf("expected relay2 paired with exit, got %+v", relay2.Chain)
+	}
+	if relay2.Chain.SyncToken == relay1.Chain.SyncToken {
+		t.Fatal("expected distinct sync tokens for relay1 and relay2")
+	}
+
+	// 4. Both relay1 and relay2 independently succeed on /api/nodes/chain-sync
+	for _, tc := range []struct {
+		name  string
+		token string
+		extID string
+	}{
+		{"relay1", relay1.Chain.SyncToken, "rxui-multi-relay-1"},
+		{"relay2", relay2.Chain.SyncToken, "rxui-multi-relay-2"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/nodes/chain-sync?nodeId="+tc.extID, nil)
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s chain-sync failed: %d %s", tc.name, rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body["paired"] != true || body["peerName"] != "US-Landing" {
+			t.Fatalf("%s unexpected chain-sync body: %#v", tc.name, body)
+		}
+	}
+
+	// 5. GET /api/nodes shows exit node paired with BOTH relay1 and relay2 in chain.peers
+	var list []struct {
+		ID    int64          `json:"id"`
+		Chain *nodeChainView `json:"chain"`
+	}
+	f.call("GET", "/api/nodes", nil, http.StatusOK, &list)
+	foundExit := false
+	foundRelays := 0
+	for _, item := range list {
+		if item.ID == exitReg.ID {
+			foundExit = true
+			if item.Chain == nil || !item.Chain.Paired || len(item.Chain.Peers) != 2 {
+				t.Fatalf("expected exit paired with 2 relays, got %+v", item.Chain)
+			}
+		}
+		if item.ID == relay1.ID || item.ID == relay2.ID {
+			foundRelays++
+			if item.Chain == nil || !item.Chain.Paired || item.Chain.PeerID != exitReg.ID {
+				t.Fatalf("expected relay %d paired with exit %d, got %+v", item.ID, exitReg.ID, item.Chain)
+			}
+		}
+	}
+	if !foundExit || foundRelays != 2 {
+		t.Fatalf("expected exit + 2 relays in /api/nodes, got exit=%v relays=%d", foundExit, foundRelays)
+	}
+}

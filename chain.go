@@ -31,15 +31,24 @@ type chainRegistrationReply struct {
 	Outbound  map[string]any `json:"outbound,omitempty"`
 }
 
+type nodeChainPeer struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Scheme string `json:"scheme"`
+	Server string `json:"server"`
+	Port   int    `json:"port"`
+}
+
 type nodeChainView struct {
-	ChainID    string `json:"chainId"`
-	Role       string `json:"role"`
-	Paired     bool   `json:"paired"`
-	PeerID     int64  `json:"peerId,omitempty"`
-	PeerName   string `json:"peerName,omitempty"`
-	PeerScheme string `json:"peerScheme,omitempty"`
-	PeerServer string `json:"peerServer,omitempty"`
-	PeerPort   int    `json:"peerPort,omitempty"`
+	ChainID    string          `json:"chainId"`
+	Role       string          `json:"role"`
+	Paired     bool            `json:"paired"`
+	PeerID     int64           `json:"peerId,omitempty"`
+	PeerName   string          `json:"peerName,omitempty"`
+	PeerScheme string          `json:"peerScheme,omitempty"`
+	PeerServer string          `json:"peerServer,omitempty"`
+	PeerPort   int             `json:"peerPort,omitempty"`
+	Peers      []nodeChainPeer `json:"peers,omitempty"`
 }
 
 type portalChainView struct {
@@ -141,8 +150,11 @@ func saveNodeChainTx(ctx context.Context, tx *sql.Tx, nodeID int64, spec *chainR
 		return nil, nil
 	}
 
-	if _, err := tx.ExecContext(ctx, "DELETE FROM node_chains WHERE chain_id=? AND role=? AND node_id<>?", spec.ChainID, spec.Role, nodeID); err != nil {
-		return nil, err
+	// Each chain has at most one exit (landing) node, but may have multiple relay (entry) nodes.
+	if spec.Role == "exit" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM node_chains WHERE chain_id=? AND role='exit' AND node_id<>?", spec.ChainID, nodeID); err != nil {
+			return nil, err
+		}
 	}
 
 	var syncToken, syncDigest string
@@ -320,13 +332,22 @@ func readNodeChains(ctx context.Context, db sqlQueryer) (map[int64]*nodeChainVie
 					continue
 				}
 				peer := members[j]
+				view.Peers = append(view.Peers, nodeChainPeer{
+					ID:     peer.nodeID,
+					Name:   peer.name,
+					Scheme: peer.scheme,
+					Server: peer.server,
+					Port:   peer.port,
+				})
+			}
+			if len(view.Peers) > 0 {
+				first := view.Peers[0]
 				view.Paired = true
-				view.PeerID = peer.nodeID
-				view.PeerName = peer.name
-				view.PeerScheme = peer.scheme
-				view.PeerServer = peer.server
-				view.PeerPort = peer.port
-				break
+				view.PeerID = first.ID
+				view.PeerName = first.Name
+				view.PeerScheme = first.Scheme
+				view.PeerServer = first.Server
+				view.PeerPort = first.Port
 			}
 			out[self.nodeID] = view
 		}

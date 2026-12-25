@@ -1012,11 +1012,19 @@ func (a *app) portalListNodes(w http.ResponseWriter, r *http.Request, rec *subAd
 		if ch := chainsByNode[n.ID]; ch != nil {
 			peerLabel := ""
 			if ch.Paired {
-				if visibleSet[ch.PeerID] {
-					peerLabel = ch.PeerName
-				} else {
-					peerLabel = "已配对节点"
+				var names []string
+				hiddenCount := 0
+				for _, peer := range ch.Peers {
+					if visibleSet[peer.ID] {
+						names = append(names, peer.Name)
+					} else {
+						hiddenCount++
+					}
 				}
+				if hiddenCount > 0 {
+					names = append(names, "已配对节点")
+				}
+				peerLabel = strings.Join(names, "、")
 			}
 			pChain = &portalChainView{
 				ChainID:  ch.ChainID,
