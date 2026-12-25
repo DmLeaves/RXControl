@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/DmLeaves/RXControl/internal/node"
@@ -135,7 +137,14 @@ func (w *wgService) forwardTCP(req *tcp.ForwarderRequest) {
 		p.serveDNSStream(client)
 		return
 	}
-	upstream, openErr := w.relay.TCP(&server.RequestInfo{AuthID: p.route.Key}, netip.AddrPortFrom(dst, id.LocalPort).String())
+	var upstream net.Conn
+	var openErr error
+	if host := p.lookupHost(dst); host != "" {
+		upstream, openErr = w.relay.TCP(&server.RequestInfo{AuthID: p.route.Key}, net.JoinHostPort(host, strconv.Itoa(int(id.LocalPort))))
+	}
+	if upstream == nil {
+		upstream, openErr = w.relay.TCP(&server.RequestInfo{AuthID: p.route.Key}, netip.AddrPortFrom(dst, id.LocalPort).String())
+	}
 	if openErr != nil {
 		return
 	}
@@ -157,10 +166,12 @@ func (w *wgService) forwardTCP(req *tcp.ForwarderRequest) {
 }
 
 // Use a separate connection pool per peer so DNS cannot exit via another route.
+// Dial by domain name (addr) instead of literal IP so upstream proxies that block
+// direct IP connections (SOCKS5 error 0x02) still allow DoH resolution.
 func (w *wgService) dnsClient(route activeRoute) *http.Client {
 	tr := &http.Transport{MaxConnsPerHost: 32, MaxIdleConns: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second,
-		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-			return w.relay.TCP(&server.RequestInfo{AuthID: route.Key}, "1.1.1.1:443")
+		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+			return w.relay.TCP(&server.RequestInfo{AuthID: route.Key}, addr)
 		},
 	}
 	return &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -169,7 +180,127 @@ func (w *wgService) dnsClient(route activeRoute) *http.Client {
 const (
 	wgDNSCacheTTL        = 60 * time.Second
 	wgDNSCacheMaxEntries = 512
+	wgIPHostMaxEntries   = 1024
 )
+
+var wgDoHEndpoints = []string{
+	"https://cloudflare-dns.com/dns-query",
+	"https://dns.google/dns-query",
+}
+
+func (p *wgPeer) lookupHost(ip netip.Addr) string {
+	ip = ip.Unmap()
+	p.dnsMu.Lock()
+	host := p.ipToHost[ip]
+	p.dnsMu.Unlock()
+	return host
+}
+
+func skipDNSName(msg []byte, off int) (string, int, bool) {
+	var labels []string
+	jumped := false
+	origOff := off
+	for steps := 0; steps < 64; steps++ {
+		if off >= len(msg) {
+			return "", 0, false
+		}
+		b := msg[off]
+		if b == 0 {
+			if !jumped {
+				origOff = off + 1
+			}
+			return strings.ToLower(strings.Join(labels, ".")), origOff, true
+		}
+		if b&0xc0 == 0xc0 {
+			if off+1 >= len(msg) {
+				return "", 0, false
+			}
+			ptr := int(b&0x3f)<<8 | int(msg[off+1])
+			if !jumped {
+				origOff = off + 2
+				jumped = true
+			}
+			off = ptr
+			continue
+		}
+		if b&0xc0 != 0 {
+			return "", 0, false
+		}
+		n := int(b)
+		off++
+		if off+n > len(msg) {
+			return "", 0, false
+		}
+		labels = append(labels, string(msg[off:off+n]))
+		off += n
+	}
+	return "", 0, false
+}
+
+// Record A/AAAA DNS answers into ipToHost so forwardTCP can dial by domain name
+// on upstream proxies that forbid literal IP targets.
+func (p *wgPeer) recordDNSAnswers(msg []byte) {
+	if len(msg) < 12 || (msg[3]&0x0f) != 0 {
+		return
+	}
+	qdCount := int(binary.BigEndian.Uint16(msg[4:6]))
+	anCount := int(binary.BigEndian.Uint16(msg[6:8]))
+	if qdCount == 0 || anCount == 0 {
+		return
+	}
+	off := 12
+	var qname string
+	for i := 0; i < qdCount; i++ {
+		name, next, ok := skipDNSName(msg, off)
+		if !ok || next+4 > len(msg) {
+			return
+		}
+		if i == 0 {
+			qname = name
+		}
+		off = next + 4
+	}
+	if qname == "" || !node.ValidServer(qname) {
+		return
+	}
+	var addrs []netip.Addr
+	for i := 0; i < anCount; i++ {
+		_, next, ok := skipDNSName(msg, off)
+		if !ok || next+10 > len(msg) {
+			break
+		}
+		rtype := binary.BigEndian.Uint16(msg[next : next+2])
+		rdlen := int(binary.BigEndian.Uint16(msg[next+8 : next+10]))
+		rdataOff := next + 10
+		if rdataOff+rdlen > len(msg) {
+			break
+		}
+		if rtype == 1 && rdlen == 4 {
+			if ip, ok := netip.AddrFromSlice(msg[rdataOff : rdataOff+4]); ok {
+				addrs = append(addrs, ip.Unmap())
+			}
+		} else if rtype == 28 && rdlen == 16 {
+			if ip, ok := netip.AddrFromSlice(msg[rdataOff : rdataOff+16]); ok {
+				addrs = append(addrs, ip.Unmap())
+			}
+		}
+		off = rdataOff + rdlen
+	}
+	if len(addrs) == 0 {
+		return
+	}
+	p.dnsMu.Lock()
+	if p.ipToHost == nil {
+		p.ipToHost = make(map[netip.Addr]string)
+	}
+	if len(p.ipToHost) >= wgIPHostMaxEntries {
+		clear(p.ipToHost)
+	}
+	for _, ip := range addrs {
+		p.ipToHost[ip] = qname
+	}
+	p.dnsMu.Unlock()
+}
 
 func (p *wgPeer) resolve(query []byte) []byte {
 	if len(query) < 12 || len(query) > 4096 || query[2]&0x80 != 0 {
@@ -190,24 +321,34 @@ func (p *wgPeer) resolve(query []byte) []byte {
 		p.dnsMu.Unlock()
 	}
 
-	req, err := http.NewRequestWithContext(p.route.ctx, http.MethodPost, "https://cloudflare-dns.com/dns-query", bytes.NewReader(query))
-	if err != nil {
+	var data []byte
+	for _, endpoint := range wgDoHEndpoints {
+		req, err := http.NewRequestWithContext(p.route.ctx, http.MethodPost, endpoint, bytes.NewReader(query))
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Content-Type", "application/dns-message")
+		req.Header.Set("Accept", "application/dns-message")
+		resp, err := p.dns.Do(req)
+		if err != nil {
+			continue
+		}
+		if resp.StatusCode != 200 {
+			resp.Body.Close()
+			continue
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+		resp.Body.Close()
+		if err != nil || len(body) < 12 || len(body) > 65535 || !bytes.Equal(query[:2], body[:2]) {
+			continue
+		}
+		data = body
+		break
+	}
+	if data == nil {
 		return nil
 	}
-	req.Header.Set("Content-Type", "application/dns-message")
-	req.Header.Set("Accept", "application/dns-message")
-	resp, err := p.dns.Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
-	if err != nil || len(data) < 12 || len(data) > 65535 || !bytes.Equal(query[:2], data[:2]) {
-		return nil
-	}
+	p.recordDNSAnswers(data)
 	// Cache successful, non-truncated DNS answers per peer to avoid repeated 1s upstream DoH round-trips.
 	if cacheable && (data[3]&0x0f) == 0 && (data[2]&0x02) == 0 && len(data) <= 2048 {
 		now := time.Now()

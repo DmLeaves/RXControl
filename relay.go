@@ -645,6 +645,7 @@ func (r *relayService) TCP(info *server.RequestInfo, target string) (net.Conn, e
 	}
 	// Prefer IPv6 exit for domain targets when this route is confirmed IPv6-capable,
 	// falling back seamlessly to the original target (IPv4/domain) if IPv6 fails.
+	v6Tried := false
 	if r.isRouteIPv6(route.Key) {
 		if host, port, splitErr := net.SplitHostPort(target); splitErr == nil {
 			if _, parseErr := netip.ParseAddr(host); parseErr != nil {
@@ -654,6 +655,7 @@ func (r *relayService) TCP(info *server.RequestInfo, target string) (net.Conn, e
 				if lookupErr == nil {
 					for _, ip := range ips {
 						if ip.Is6() && node.IsPublicProbeAddress(ip) {
+							v6Tried = true
 							v6Ctx, v6Cancel := context.WithTimeout(ctx, 5*time.Second)
 							c, v6Err := openTunnel(v6Ctx, addr, route.Upstream, route.Kind, net.JoinHostPort(ip.String(), port))
 							v6Cancel()
@@ -671,6 +673,11 @@ func (r *relayService) TCP(info *server.RequestInfo, target string) (net.Conn, e
 	c, err := openTunnel(ctx, addr, route.Upstream, route.Kind, target)
 	if err != nil {
 		return nil, errRelayUnavailable
+	}
+	if v6Tried {
+		// Upstream rejected literal IPv6 (e.g. domain-only SOCKS5 ruleset) while accepting domain target;
+		// disable literal-IPv6 probing for this route to avoid wasting an extra RTT on every connection.
+		r.setRouteIPv6(route.Key, false)
 	}
 	stop := context.AfterFunc(route.ctx, func() { c.Close() })
 	return &relayConn{c, stop}, nil
