@@ -42,6 +42,7 @@ type wgPeer struct {
 	dns        *http.Client
 	dnsMu      sync.Mutex
 	ipToHost   map[netip.Addr]string
+	mon        *nodeMonitorLogger
 }
 
 func newWGKey() ([]byte, error) {
@@ -151,7 +152,7 @@ func (w *wgService) add(id int64, raw []byte, route activeRoute) (*wgPeer, error
 	// Never recycle tunnel addresses, even after a batch expires.
 	n := id + 1
 	ip4 := [4]byte{10, byte(n >> 16), byte(n >> 8), byte(n)}
-	p := &wgPeer{route: route, publicKey: pub, ipv4: netip.AddrFrom4(ip4), ipv6: netip.AddrFrom16([16]byte{0xfd, 0x8a, 0x60, 0x21, 12: 10, 13: ip4[1], 14: ip4[2], 15: ip4[3]}), ipToHost: make(map[netip.Addr]string)}
+	p := &wgPeer{route: route, publicKey: pub, ipv4: netip.AddrFrom4(ip4), ipv6: netip.AddrFrom16([16]byte{0xfd, 0x8a, 0x60, 0x21, 12: 10, 13: ip4[1], 14: ip4[2], 15: ip4[3]}), ipToHost: make(map[netip.Addr]string), mon: w.relay.monitor}
 	p.dns = w.dnsClient(route)
 	if err := w.device.IpcSet(fmt.Sprintf("public_key=%x\nallowed_ip=%s/32\nallowed_ip=%s/128\n", pub, p.ipv4, p.ipv6)); err != nil {
 		return nil, errors.New("WireGuard 添加线路失败")

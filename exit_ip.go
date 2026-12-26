@@ -126,16 +126,16 @@ func (s *store) readNodeExitIPs(ctx context.Context) (map[int64]nodeExitIP, erro
 	return out, rows.Err()
 }
 
-func (s *store) saveNodeExitIP(ctx context.Context, nodeID int64, ip string, now time.Time) (bool, error) {
+func (s *store) saveNodeExitIP(ctx context.Context, nodeID int64, ip string, now time.Time) (string, bool, error) {
 	var prev string
 	_ = s.db.QueryRowContext(ctx, "SELECT exit_ip FROM node_exit_ips WHERE node_id=?", nodeID).Scan(&prev)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO node_exit_ips(node_id, exit_ip, checked_at) VALUES(?,?,?)
 		ON CONFLICT(node_id) DO UPDATE SET exit_ip=excluded.exit_ip, checked_at=excluded.checked_at`,
 		nodeID, ip, now.Unix())
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return prev != "" && prev != ip, nil
+	return prev, prev != "" && prev != ip, nil
 }
 
 type relayNodeProbeTarget struct {
@@ -217,7 +217,7 @@ func (a *app) probeRelayNodesExitIPs(ctx context.Context, nodeIDs []int64) (chec
 				mu.Unlock()
 				return
 			}
-			changed, saveErr := a.store.saveNodeExitIP(ctx, target.NodeID, ip, a.now())
+			prevIP, changed, saveErr := a.store.saveNodeExitIP(ctx, target.NodeID, ip, a.now())
 			if saveErr != nil {
 				mu.Lock()
 				failed++
@@ -230,6 +230,7 @@ func (a *app) probeRelayNodesExitIPs(ctx context.Context, nodeIDs []int64) (chec
 				}
 				if changed {
 					a.relay.flushRouteDNS(target.Route.Key)
+					a.relay.monitor.recordExitIPChange(target.Route.Key, prevIP, ip)
 				}
 			}
 			mu.Lock()

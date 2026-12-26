@@ -142,6 +142,7 @@ func (w *wgService) forwardTCP(req *tcp.ForwarderRequest) {
 	host := p.lookupHost(dst)
 	var peeked []byte
 	if host == "" && (id.LocalPort == 443 || id.LocalPort == 80) {
+		peekStart := time.Now()
 		_ = client.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
 		buf := make([]byte, 4096)
 		if n, err := client.Read(buf); n > 0 {
@@ -152,6 +153,7 @@ func (w *wgService) forwardTCP(req *tcp.ForwarderRequest) {
 				host = extractHTTPHost(peeked)
 			}
 		} else if err != nil {
+			p.mon.recordSNIFail(p.route.Key, p.ipv4.String(), netip.AddrPortFrom(dst, id.LocalPort).String(), time.Since(peekStart), err)
 			return
 		}
 		_ = client.SetReadDeadline(time.Time{})
@@ -447,7 +449,11 @@ func (p *wgPeer) resolve(query []byte) []byte {
 		return nil
 	}
 
+	start := time.Now()
 	var data []byte
+	var usedEndpoint string
+	var usedFallback bool
+	var lastErr error
 	for i, endpoint := range wgDoHEndpoints {
 		attemptTimeout := 3500 * time.Millisecond
 		if i > 0 {
@@ -457,6 +463,7 @@ func (p *wgPeer) resolve(query []byte) []byte {
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(query))
 		if err != nil {
 			cancel()
+			lastErr = err
 			continue
 		}
 		req.Header.Set("Content-Type", "application/dns-message")
@@ -465,12 +472,14 @@ func (p *wgPeer) resolve(query []byte) []byte {
 		if err != nil {
 			cancel()
 			p.dns.CloseIdleConnections()
+			lastErr = err
 			continue
 		}
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
 			cancel()
 			p.dns.CloseIdleConnections()
+			lastErr = errors.New("doh http " + strconv.Itoa(resp.StatusCode))
 			continue
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
@@ -478,13 +487,31 @@ func (p *wgPeer) resolve(query []byte) []byte {
 		cancel()
 		if err != nil || len(body) < 12 || len(body) > 65535 || !bytes.Equal(query[:2], body[:2]) {
 			p.dns.CloseIdleConnections()
+			if err != nil {
+				lastErr = err
+			} else {
+				lastErr = errors.New("invalid dns response")
+			}
 			continue
 		}
 		data = body
+		usedEndpoint = endpoint
+		usedFallback = i > 0
 		break
 	}
 	if data == nil {
+		if lastErr == nil {
+			lastErr = errors.New("all doh endpoints failed")
+		}
+		p.mon.recordDNS(p.route.Key, p.ipv4.String(), extractDNSQName(query), "all", time.Since(start), false, lastErr)
 		return nil
+	}
+	if p.mon != nil {
+		qname := ""
+		if usedFallback || time.Since(start) >= 1500*time.Millisecond {
+			qname = extractDNSQName(query)
+		}
+		p.mon.recordDNS(p.route.Key, p.ipv4.String(), qname, usedEndpoint, time.Since(start), usedFallback, nil)
 	}
 	p.recordDNSAnswers(data)
 	return data

@@ -50,6 +50,7 @@ type relayService struct {
 	ipv6Capable map[string]bool
 	activeMu    sync.RWMutex
 	lastActive  map[string]int64
+	monitor     *nodeMonitorLogger
 	resolve     func(context.Context, upstream) (string, error)
 }
 
@@ -103,6 +104,7 @@ func startRelay(s *store, dir, addr string) (*relayService, error) {
 		routes: make(map[string]activeRoute), batches: make(map[int64]context.CancelFunc),
 		ipv6Capable: make(map[string]bool),
 		lastActive:  make(map[string]int64),
+		monitor:     startNodeMonitorLogger(s, dir),
 		resolve:     upstreamAddress,
 	}
 	r.core, err = server.NewServer(&server.Config{
@@ -553,6 +555,9 @@ func (r *relayService) close() {
 	if r.wg != nil {
 		r.wg.close()
 	}
+	if r.monitor != nil {
+		r.monitor.close()
+	}
 }
 
 func (s *store) cleanExpiredRelays(ctx context.Context) {
@@ -694,10 +699,13 @@ func (r *relayService) TCP(info *server.RequestInfo, target string) (net.Conn, e
 		return nil, errRelayUnavailable
 	}
 	r.markActive(route.Key)
+	start := time.Now()
+	upstreamLabel := net.JoinHostPort(route.Upstream.Host, strconv.Itoa(route.Upstream.Port))
 	ctx, cancel := context.WithTimeout(route.ctx, 12*time.Second)
 	defer cancel()
 	addr, err := r.resolve(ctx, route.Upstream)
 	if err != nil {
+		r.monitor.recordTCP(route.Key, upstreamLabel, target, time.Since(start), err)
 		return nil, errRelayUnavailable
 	}
 	// Prefer IPv6 exit for domain targets when this route is confirmed IPv6-capable,
@@ -717,6 +725,7 @@ func (r *relayService) TCP(info *server.RequestInfo, target string) (net.Conn, e
 							c, v6Err := openTunnel(v6Ctx, addr, route.Upstream, route.Kind, net.JoinHostPort(ip.String(), port))
 							v6Cancel()
 							if v6Err == nil {
+								r.monitor.recordTCP(route.Key, upstreamLabel, target, time.Since(start), nil)
 								stop := context.AfterFunc(route.ctx, func() { c.Close() })
 								return &relayConn{c, stop}, nil
 							}
@@ -729,6 +738,7 @@ func (r *relayService) TCP(info *server.RequestInfo, target string) (net.Conn, e
 	}
 	c, err := openTunnel(ctx, addr, route.Upstream, route.Kind, target)
 	if err != nil {
+		r.monitor.recordTCP(route.Key, upstreamLabel, target, time.Since(start), err)
 		return nil, errRelayUnavailable
 	}
 	if v6Tried {
@@ -736,6 +746,7 @@ func (r *relayService) TCP(info *server.RequestInfo, target string) (net.Conn, e
 		// disable literal-IPv6 probing for this route to avoid wasting an extra RTT on every connection.
 		r.setRouteIPv6(route.Key, false)
 	}
+	r.monitor.recordTCP(route.Key, upstreamLabel, target, time.Since(start), nil)
 	stop := context.AfterFunc(route.ctx, func() { c.Close() })
 	return &relayConn{c, stop}, nil
 }
