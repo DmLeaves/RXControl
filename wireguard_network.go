@@ -188,19 +188,20 @@ func (w *wgService) forwardTCP(req *tcp.ForwarderRequest) {
 	_, _ = io.Copy(client, upstream)
 }
 
-// Resolve DoH directly from the relay server (1.2ms to Cloudflare LAX) instead of
-// tunneling DoH through slow 1–6s mobile proxies, while keeping all actual TCP traffic
-// 100% routed through the peer's upstream proxy by domain name (ATYP=DOMAIN).
-func (w *wgService) dnsClient(_ activeRoute) *http.Client {
-	dialer := &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
+// Use a separate connection pool per peer so DNS strictly exits via that peer's own
+// upstream proxy (zero cross-peer DNS correlation), dialing by domain name (addr) to
+// remain compatible with upstream proxies that forbid literal IP targets.
+func (w *wgService) dnsClient(route activeRoute) *http.Client {
 	tr := &http.Transport{
 		MaxConnsPerHost:     32,
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 32,
 		IdleConnTimeout:     90 * time.Second,
-		DialContext:         dialer.DialContext,
+		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+			return w.relay.TCP(&server.RequestInfo{AuthID: route.Key}, addr)
+		},
 	}
-	return &http.Client{Transport: tr, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func extractTLSSNI(data []byte) string {
