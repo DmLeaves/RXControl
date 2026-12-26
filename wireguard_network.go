@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -137,9 +138,26 @@ func (w *wgService) forwardTCP(req *tcp.ForwarderRequest) {
 		p.serveDNSStream(client)
 		return
 	}
+	host := p.lookupHost(dst)
+	var peeked []byte
+	if host == "" && (id.LocalPort == 443 || id.LocalPort == 80) {
+		_ = client.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
+		buf := make([]byte, 4096)
+		if n, err := client.Read(buf); n > 0 {
+			peeked = buf[:n]
+			if id.LocalPort == 443 {
+				host = extractTLSSNI(peeked)
+			} else {
+				host = extractHTTPHost(peeked)
+			}
+		} else if err != nil {
+			return
+		}
+		_ = client.SetReadDeadline(time.Time{})
+	}
 	var upstream net.Conn
 	var openErr error
-	if host := p.lookupHost(dst); host != "" {
+	if host != "" {
 		upstream, openErr = w.relay.TCP(&server.RequestInfo{AuthID: p.route.Key}, net.JoinHostPort(host, strconv.Itoa(int(id.LocalPort))))
 	}
 	if upstream == nil {
@@ -149,6 +167,11 @@ func (w *wgService) forwardTCP(req *tcp.ForwarderRequest) {
 		return
 	}
 	defer upstream.Close()
+	if len(peeked) > 0 {
+		if _, err := upstream.Write(peeked); err != nil {
+			return
+		}
+	}
 	go func() {
 		_, _ = io.Copy(upstream, client)
 		if c, ok := upstream.(*relayConn); ok {
@@ -165,16 +188,129 @@ func (w *wgService) forwardTCP(req *tcp.ForwarderRequest) {
 	_, _ = io.Copy(client, upstream)
 }
 
-// Use a separate connection pool per peer so DNS cannot exit via another route.
-// Dial by domain name (addr) instead of literal IP so upstream proxies that block
-// direct IP connections (SOCKS5 error 0x02) still allow DoH resolution.
-func (w *wgService) dnsClient(route activeRoute) *http.Client {
-	tr := &http.Transport{MaxConnsPerHost: 32, MaxIdleConns: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second,
-		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
-			return w.relay.TCP(&server.RequestInfo{AuthID: route.Key}, addr)
-		},
+// Resolve DoH directly from the relay server (1.2ms to Cloudflare LAX) instead of
+// tunneling DoH through slow 1–6s mobile proxies, while keeping all actual TCP traffic
+// 100% routed through the peer's upstream proxy by domain name (ATYP=DOMAIN).
+func (w *wgService) dnsClient(_ activeRoute) *http.Client {
+	dialer := &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		MaxConnsPerHost:     32,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     90 * time.Second,
+		DialContext:         dialer.DialContext,
 	}
-	return &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Transport: tr, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func extractTLSSNI(data []byte) string {
+	// TLS record header: 0x16 (Handshake), version 0x03 0x00..0x04, 2-byte length
+	if len(data) < 43 || data[0] != 0x16 || data[1] != 0x03 {
+		return ""
+	}
+	recLen := int(binary.BigEndian.Uint16(data[3:5]))
+	end := 5 + recLen
+	if end > len(data) {
+		end = len(data)
+	}
+	pos := 5
+	// Handshake header: 0x01 (ClientHello), 3-byte length
+	if pos+4 > end || data[pos] != 0x01 {
+		return ""
+	}
+	pos += 4
+	// ClientVersion (2) + Random (32)
+	pos += 34
+	if pos+1 > end {
+		return ""
+	}
+	// SessionID
+	sidLen := int(data[pos])
+	pos += 1 + sidLen
+	if pos+2 > end {
+		return ""
+	}
+	// CipherSuites
+	csLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+	pos += 2 + csLen
+	if pos+1 > end {
+		return ""
+	}
+	// CompressionMethods
+	cmLen := int(data[pos])
+	pos += 1 + cmLen
+	if pos+2 > end {
+		return ""
+	}
+	// Extensions
+	extTotal := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+	pos += 2
+	extEnd := pos + extTotal
+	if extEnd > end {
+		extEnd = end
+	}
+	for pos+4 <= extEnd {
+		extType := binary.BigEndian.Uint16(data[pos : pos+2])
+		extLen := int(binary.BigEndian.Uint16(data[pos+2 : pos+4]))
+		pos += 4
+		if pos+extLen > extEnd {
+			break
+		}
+		if extType == 0 && extLen >= 5 { // server_name
+			listLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+			p := pos + 2
+			listEnd := p + listLen
+			if listEnd > pos+extLen {
+				listEnd = pos + extLen
+			}
+			for p+3 <= listEnd {
+				nameType := data[p]
+				nameLen := int(binary.BigEndian.Uint16(data[p+1 : p+3]))
+				p += 3
+				if p+nameLen > listEnd {
+					break
+				}
+				if nameType == 0 && nameLen > 0 {
+					host := strings.ToLower(strings.TrimSpace(string(data[p : p+nameLen])))
+					if node.ValidServer(host) {
+						return host
+					}
+				}
+				p += nameLen
+			}
+		}
+		pos += extLen
+	}
+	return ""
+}
+
+func extractHTTPHost(data []byte) string {
+	r := bufio.NewReader(bytes.NewReader(data))
+	if _, err := r.ReadString('\n'); err != nil {
+		return ""
+	}
+	for i := 0; i < 32; i++ {
+		line, err := r.ReadString('\n')
+		line = strings.TrimSpace(line)
+		if line == "" {
+			break
+		}
+		if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Host") {
+			host := strings.TrimSpace(v)
+			if h, _, splitErr := net.SplitHostPort(host); splitErr == nil {
+				host = h
+			}
+			host = strings.ToLower(host)
+			if node.ValidServer(host) {
+				return host
+			}
+			break
+		}
+		if err != nil {
+			break
+		}
+	}
+	return ""
 }
 
 const (
