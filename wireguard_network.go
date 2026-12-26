@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -191,17 +192,23 @@ func (w *wgService) forwardTCP(req *tcp.ForwarderRequest) {
 // Use a separate connection pool per peer so DNS strictly exits via that peer's own
 // upstream proxy (zero cross-peer DNS correlation), dialing by domain name (addr) to
 // remain compatible with upstream proxies that forbid literal IP targets.
+// Disable HTTP/2 multiplexing so a single silently-dropped mobile proxy TCP tunnel
+// cannot blackhole all concurrent DNS queries for that peer.
 func (w *wgService) dnsClient(route activeRoute) *http.Client {
 	tr := &http.Transport{
-		MaxConnsPerHost:     32,
-		MaxIdleConns:        32,
-		MaxIdleConnsPerHost: 32,
-		IdleConnTimeout:     90 * time.Second,
-		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+		MaxConnsPerHost:       32,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       20 * time.Second,
+		TLSHandshakeTimeout:   4 * time.Second,
+		ResponseHeaderTimeout: 3 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		TLSNextProto:          make(map[string]func(string, *tls.Conn) http.RoundTripper),
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			return w.relay.TCP(&server.RequestInfo{AuthID: route.Key}, addr)
 		},
 	}
-	return &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Transport: tr, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func extractTLSSNI(data []byte) string {
@@ -459,24 +466,36 @@ func (p *wgPeer) resolve(query []byte) []byte {
 	}
 
 	var data []byte
-	for _, endpoint := range wgDoHEndpoints {
-		req, err := http.NewRequestWithContext(p.route.ctx, http.MethodPost, endpoint, bytes.NewReader(query))
+	for i, endpoint := range wgDoHEndpoints {
+		attemptTimeout := 3500 * time.Millisecond
+		if i > 0 {
+			attemptTimeout = 4500 * time.Millisecond
+		}
+		reqCtx, cancel := context.WithTimeout(p.route.ctx, attemptTimeout)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(query))
 		if err != nil {
+			cancel()
 			continue
 		}
 		req.Header.Set("Content-Type", "application/dns-message")
 		req.Header.Set("Accept", "application/dns-message")
 		resp, err := p.dns.Do(req)
 		if err != nil {
+			cancel()
+			p.dns.CloseIdleConnections()
 			continue
 		}
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
+			cancel()
+			p.dns.CloseIdleConnections()
 			continue
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
 		resp.Body.Close()
+		cancel()
 		if err != nil || len(body) < 12 || len(body) > 65535 || !bytes.Equal(query[:2], body[:2]) {
+			p.dns.CloseIdleConnections()
 			continue
 		}
 		data = body
