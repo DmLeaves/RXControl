@@ -321,11 +321,7 @@ func extractHTTPHost(data []byte) string {
 	return ""
 }
 
-const (
-	wgDNSCacheTTL        = 60 * time.Second
-	wgDNSCacheMaxEntries = 512
-	wgIPHostMaxEntries   = 1024
-)
+const wgIPHostMaxEntries = 1024
 
 var wgDoHEndpoints = []string{
 	"https://cloudflare-dns.com/dns-query",
@@ -450,20 +446,6 @@ func (p *wgPeer) resolve(query []byte) []byte {
 	if len(query) < 12 || len(query) > 4096 || query[2]&0x80 != 0 {
 		return nil
 	}
-	cacheable := len(query) <= 512
-	var cacheKey string
-	if cacheable {
-		cacheKey = string(query[2:])
-		now := time.Now()
-		p.dnsMu.Lock()
-		if entry, ok := p.dnsCache[cacheKey]; ok && now.Before(entry.expires) {
-			ans := bytes.Clone(entry.resp)
-			p.dnsMu.Unlock()
-			ans[0], ans[1] = query[0], query[1]
-			return ans
-		}
-		p.dnsMu.Unlock()
-	}
 
 	var data []byte
 	for i, endpoint := range wgDoHEndpoints {
@@ -505,26 +487,6 @@ func (p *wgPeer) resolve(query []byte) []byte {
 		return nil
 	}
 	p.recordDNSAnswers(data)
-	// Cache successful, non-truncated DNS answers per peer to avoid repeated 1s upstream DoH round-trips.
-	if cacheable && (data[3]&0x0f) == 0 && (data[2]&0x02) == 0 && len(data) <= 2048 {
-		now := time.Now()
-		p.dnsMu.Lock()
-		if p.dnsCache == nil {
-			p.dnsCache = make(map[string]wgDNSCacheEntry)
-		}
-		if len(p.dnsCache) >= wgDNSCacheMaxEntries {
-			for k, v := range p.dnsCache {
-				if now.After(v.expires) {
-					delete(p.dnsCache, k)
-				}
-			}
-			if len(p.dnsCache) >= wgDNSCacheMaxEntries {
-				clear(p.dnsCache)
-			}
-		}
-		p.dnsCache[cacheKey] = wgDNSCacheEntry{resp: bytes.Clone(data), expires: now.Add(wgDNSCacheTTL)}
-		p.dnsMu.Unlock()
-	}
 	return data
 }
 

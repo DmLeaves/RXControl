@@ -905,16 +905,13 @@ func TestExitIPv6PreferenceAndCollision(t *testing.T) {
 	for _, p := range r.wg.peers {
 		if p.route.Key == key0 {
 			peer0 = p
-			p.dnsMu.Lock()
-			p.dnsCache["test-key"] = wgDNSCacheEntry{resp: []byte{1, 2, 3}, expires: time.Now().Add(time.Minute)}
-			p.dnsMu.Unlock()
 		}
 	}
 	r.mu.Unlock()
 	if peer0 == nil {
 		t.Fatal("expected wgPeer for key0")
 	}
-	// Simulate upstream auto-rotating IP on v6a -> active monitor probe must flush peer0.dnsCache!
+	// Simulate upstream auto-rotating IP on v6a -> active monitor probe must update exit IP & close idle DoH conns.
 	f.app.exitIPProbe = func(_ context.Context, rt relayRoute) (string, error) {
 		if rt.Upstream.User == "v6a" {
 			return "2607:fb90:4a29:b90e::9999", nil
@@ -922,10 +919,9 @@ func TestExitIPv6PreferenceAndCollision(t *testing.T) {
 		return "172.58.115.48", nil
 	}
 	f.app.probeActiveRelayExitIPs(context.Background(), 3*time.Minute)
-	peer0.dnsMu.Lock()
-	remaining := len(peer0.dnsCache)
-	peer0.dnsMu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("expected wgPeer dnsCache flushed on IP change, still had %d entries", remaining)
+	var updated []nodeOut
+	f.call("GET", "/api/nodes", nil, 200, &updated)
+	if updated[0].ExitIP != "2607:fb90:4a29:b90e::9999" {
+		t.Fatalf("expected active monitor to update exit IP to rotated v6, got %q", updated[0].ExitIP)
 	}
 }
