@@ -199,6 +199,30 @@ func (w *wgService) peer(ip netip.Addr) *wgPeer {
 	return p
 }
 
+// Clear cached DNS responses and idle DoH connections for all peers using this route key
+// when its upstream exit IP changes (auto-rotation or manual rotation).
+func (w *wgService) flushPeerDNSByRouteKey(key string) {
+	if w == nil || key == "" {
+		return
+	}
+	w.relay.mu.RLock()
+	var matched []*wgPeer
+	for _, p := range w.peers {
+		if p.route.Key == key {
+			matched = append(matched, p)
+		}
+	}
+	w.relay.mu.RUnlock()
+	for _, p := range matched {
+		p.dnsMu.Lock()
+		clear(p.dnsCache)
+		p.dnsMu.Unlock()
+		if p.dns != nil {
+			p.dns.CloseIdleConnections()
+		}
+	}
+}
+
 // Only the authenticated admin may provision or retrieve a private profile.
 // Public subscription URLs never expose it.
 func (a *app) wireGuardProfile(w http.ResponseWriter, r *http.Request) {

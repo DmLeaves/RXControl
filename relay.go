@@ -48,6 +48,8 @@ type relayService struct {
 	routes      map[string]activeRoute
 	batches     map[int64]context.CancelFunc
 	ipv6Capable map[string]bool
+	activeMu    sync.RWMutex
+	lastActive  map[string]int64
 	resolve     func(context.Context, upstream) (string, error)
 }
 
@@ -100,6 +102,7 @@ func startRelay(s *store, dir, addr string) (*relayService, error) {
 		addr: addr, pin: fmt.Sprintf("%x", sha256.Sum256(cert.Certificate[0])),
 		routes: make(map[string]activeRoute), batches: make(map[int64]context.CancelFunc),
 		ipv6Capable: make(map[string]bool),
+		lastActive:  make(map[string]int64),
 		resolve:     upstreamAddress,
 	}
 	r.core, err = server.NewServer(&server.Config{
@@ -532,6 +535,9 @@ func (r *relayService) revoke(id int64) {
 			if item.id == id {
 				delete(r.routes, key)
 				delete(r.ipv6Capable, key)
+				r.activeMu.Lock()
+				delete(r.lastActive, key)
+				r.activeMu.Unlock()
 			}
 		}
 	}
@@ -632,11 +638,62 @@ func (r *relayService) isRouteIPv6(key string) bool {
 	return ok
 }
 
+func (r *relayService) markActive(key string) {
+	if r == nil || key == "" {
+		return
+	}
+	now := time.Now().Unix()
+	r.activeMu.RLock()
+	prev := r.lastActive[key]
+	r.activeMu.RUnlock()
+	if now-prev < 5 {
+		return
+	}
+	r.activeMu.Lock()
+	if r.lastActive == nil {
+		r.lastActive = make(map[string]int64)
+	}
+	r.lastActive[key] = now
+	r.activeMu.Unlock()
+}
+
+func (r *relayService) activeRouteKeys(within time.Duration) map[string]bool {
+	if r == nil {
+		return nil
+	}
+	cutoff := time.Now().Add(-within).Unix()
+	r.activeMu.RLock()
+	defer r.activeMu.RUnlock()
+	if len(r.lastActive) == 0 {
+		return nil
+	}
+	out := make(map[string]bool)
+	for k, ts := range r.lastActive {
+		if ts >= cutoff {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+func (r *relayService) flushRouteDNS(key string) {
+	if r == nil || key == "" {
+		return
+	}
+	r.mu.RLock()
+	wg := r.wg
+	r.mu.RUnlock()
+	if wg != nil {
+		wg.flushPeerDNSByRouteKey(key)
+	}
+}
+
 func (r *relayService) TCP(info *server.RequestInfo, target string) (net.Conn, error) {
 	route, ok := r.lookup(info.AuthID)
 	if !ok {
 		return nil, errRelayUnavailable
 	}
+	r.markActive(route.Key)
 	ctx, cancel := context.WithTimeout(route.ctx, 12*time.Second)
 	defer cancel()
 	addr, err := r.resolve(ctx, route.Upstream)

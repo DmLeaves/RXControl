@@ -126,11 +126,16 @@ func (s *store) readNodeExitIPs(ctx context.Context) (map[int64]nodeExitIP, erro
 	return out, rows.Err()
 }
 
-func (s *store) saveNodeExitIP(ctx context.Context, nodeID int64, ip string, now time.Time) error {
+func (s *store) saveNodeExitIP(ctx context.Context, nodeID int64, ip string, now time.Time) (bool, error) {
+	var prev string
+	_ = s.db.QueryRowContext(ctx, "SELECT exit_ip FROM node_exit_ips WHERE node_id=?", nodeID).Scan(&prev)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO node_exit_ips(node_id, exit_ip, checked_at) VALUES(?,?,?)
 		ON CONFLICT(node_id) DO UPDATE SET exit_ip=excluded.exit_ip, checked_at=excluded.checked_at`,
 		nodeID, ip, now.Unix())
-	return err
+	if err != nil {
+		return false, err
+	}
+	return prev != "" && prev != ip, nil
 }
 
 type relayNodeProbeTarget struct {
@@ -212,7 +217,8 @@ func (a *app) probeRelayNodesExitIPs(ctx context.Context, nodeIDs []int64) (chec
 				mu.Unlock()
 				return
 			}
-			if saveErr := a.store.saveNodeExitIP(ctx, target.NodeID, ip, a.now()); saveErr != nil {
+			changed, saveErr := a.store.saveNodeExitIP(ctx, target.NodeID, ip, a.now())
+			if saveErr != nil {
 				mu.Lock()
 				failed++
 				mu.Unlock()
@@ -221,6 +227,9 @@ func (a *app) probeRelayNodesExitIPs(ctx context.Context, nodeIDs []int64) (chec
 			if a.relay != nil {
 				if parsedIP, err := netip.ParseAddr(ip); err == nil {
 					a.relay.setRouteIPv6(target.Route.Key, parsedIP.Is6())
+				}
+				if changed {
+					a.relay.flushRouteDNS(target.Route.Key)
 				}
 			}
 			mu.Lock()
@@ -380,6 +389,29 @@ func (a *app) probeMissingExitIPs(ctx context.Context) {
 	}
 }
 
+func (a *app) probeActiveRelayExitIPs(ctx context.Context, within time.Duration) {
+	if a.relay == nil {
+		return
+	}
+	activeKeys := a.relay.activeRouteKeys(within)
+	if len(activeKeys) == 0 {
+		return
+	}
+	targets, err := a.store.loadRelayProbeTargets(ctx, nil)
+	if err != nil || len(targets) == 0 {
+		return
+	}
+	var ids []int64
+	for _, t := range targets {
+		if activeKeys[t.Route.Key] {
+			ids = append(ids, t.NodeID)
+		}
+	}
+	if len(ids) > 0 {
+		a.probeRelayNodesExitIPs(ctx, ids)
+	}
+}
+
 func (a *app) runExitIPMonitor(ctx context.Context) {
 	// On startup, only probe relay nodes that have no recorded exit IP yet to avoid hammering upstream pools.
 	select {
@@ -388,13 +420,20 @@ func (a *app) runExitIPMonitor(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	}
-	tick := time.NewTicker(60 * time.Minute)
-	defer tick.Stop()
+	// Independent background monitor:
+	// - Active routes (traffic within last 3m): probe every 30s -> auto-flush WG DNS cache immediately on IP change.
+	// - Full pool (including idle routes): gentle sweep every 10m.
+	activeTick := time.NewTicker(30 * time.Second)
+	fullTick := time.NewTicker(10 * time.Minute)
+	defer activeTick.Stop()
+	defer fullTick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-activeTick.C:
+			a.probeActiveRelayExitIPs(ctx, 3*time.Minute)
+		case <-fullTick.C:
 			a.probeRelayNodesExitIPs(ctx, nil)
 		}
 	}
